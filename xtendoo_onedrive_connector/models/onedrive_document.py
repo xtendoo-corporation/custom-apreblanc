@@ -4,6 +4,10 @@ from odoo.exceptions import UserError
 from .onedrive_attachment_sync import can_preview_name
 import requests
 
+# Carpeta (bajo la raíz de OneDrive) para archivos subidos sin venta en el contexto.
+NO_SALE_FOLDER = 'Sin expediente'
+
+
 class OneDriveDocument(models.Model):
     _name = 'onedrive.document'
     _description = 'OneDrive Document'
@@ -243,7 +247,8 @@ class OneDriveDocument(models.Model):
                 }
 
             # Paso 3: Subir el archivo a la carpeta de la venta
-            file_data = self._upload_file_to_folder(sale_folder_id, headers)
+            file_data = self._upload_file_to_folder(
+                sale_folder_id, headers, keep_both=(sale_name == NO_SALE_FOLDER))
             if not file_data:
                 return {
                     'type': 'ir.actions.client',
@@ -283,6 +288,37 @@ class OneDriveDocument(models.Model):
                 }
             }
 
+    @api.model
+    def _failed_upload_domain(self):
+        """Documentos con binario guardado en Odoo cuya subida a OneDrive nunca se completó."""
+        return [
+            ('is_folder', '=', False),
+            ('onedrive_id', 'in', [False, '']),
+            '|', ('file_data', '!=', False), ('upload_file', '!=', False),
+        ]
+
+    @api.model
+    def action_retry_failed_uploads(self, dry_run=True, limit=None, commit=True):
+        """Reenvía a OneDrive los documentos sin onedrive_id que tienen binario local.
+        Por defecto solo lista (dry_run). Nunca toca los que ya tienen onedrive_id.
+        Devuelve {'dry_run', 'count', 'ids', 'uploaded', 'failed'}."""
+        docs = self.search(self._failed_upload_domain(), order='id', limit=limit)
+        res = {'dry_run': dry_run, 'count': len(docs), 'ids': docs.ids, 'uploaded': [], 'failed': []}
+        if dry_run:
+            return res
+        for doc in docs:
+            if not doc.upload_file or not doc.upload_filename:
+                doc.write({'upload_file': doc.file_data, 'upload_filename': doc.name})
+            # action_upload_file captura sus errores y los devuelve como notificación.
+            msg = (doc.action_upload_file() or {}).get('params', {}).get('message')
+            if doc.onedrive_id:
+                res['uploaded'].append(doc.id)
+                if commit:
+                    self.env.cr.commit()
+            else:
+                res['failed'].append((doc.id, msg))
+        return res
+
     def _rename_folder_if_needed(self, folder_id, desired_name, headers):
         """Renombrar una carpeta en OneDrive si su nombre no coincide con el deseado"""
         try:
@@ -309,7 +345,9 @@ class OneDriveDocument(models.Model):
             raise Exception(f"Error en _rename_folder_if_needed: {str(e)}")
 
     def _get_sale_name(self):
-        """Obtener el nombre de la carpeta para OneDrive: person_under_study-client_id-expedient_number"""
+        """Nombre de la carpeta en OneDrive: person_under_study-client_id-expedient_number de la
+        venta indicada por la petición (cookie/cabecera JS o params del contexto).
+        Si la petición no indica ninguna venta devuelve NO_SALE_FOLDER."""
         import logging
         _logger = logging.getLogger(__name__)
 
@@ -370,26 +408,6 @@ class OneDriveDocument(models.Model):
             _logger.info(f"Params del contexto: {params}")
             if params.get('model') == 'sale.order' and params.get('id'):
                 context_sale_id = params.get('id')
-                from datetime import datetime, timedelta
-                recent_threshold = datetime.now() - timedelta(minutes=10)
-                recent_sales = self.env['sale.order'].search([
-                    ('write_date', '>=', recent_threshold.strftime('%Y-%m-%d %H:%M:%S'))
-                ], order='write_date desc', limit=20)
-                recent_ids = [s.id for s in recent_sales]
-                if context_sale_id not in recent_ids and recent_sales:
-                    most_recent_sale = recent_sales[0]
-                    folder_parts = [
-                        most_recent_sale.person_under_study or '',
-                        most_recent_sale.client_id or '',
-                        most_recent_sale.expedient_number or ''
-                    ]
-                    folder_name = '-'.join([str(x).strip() for x in folder_parts if x]).strip('-')
-                    log_folder_debug(most_recent_sale, folder_name, 'RECENT')
-                    if folder_name:
-                        _logger.info(f"🔄 Carpeta personalizada (reciente): {folder_name}")
-                        return folder_name
-                    else:
-                        return most_recent_sale.name
                 with self.env.registry.cursor() as new_cr:
                     new_env = self.env(cr=new_cr)
                     sale_order = new_env['sale.order'].browse(context_sale_id)
@@ -410,38 +428,10 @@ class OneDriveDocument(models.Model):
                         _logger.warning(f"⚠️ ID {context_sale_id} del contexto no existe")
         except Exception as e:
             _logger.error(f"❌ Error en análisis temporal: {e}")
-        # PRIORIDAD 2: FALLBACK usuario actual
-        try:
-            _logger.warning("🆘 FALLBACK: Usando venta más reciente del usuario actual")
-            user_id = self.env.uid
-            recent_sales = self.env['sale.order'].search([
-                '|',
-                ('create_uid', '=', user_id),
-                ('write_uid', '=', user_id)
-            ], order='write_date desc', limit=5)
-            if recent_sales:
-                fallback_sale = recent_sales[0]
-                folder_parts = [
-                    fallback_sale.person_under_study or '',
-                    fallback_sale.client_id or '',
-                    fallback_sale.expedient_number or ''
-                ]
-                folder_name = '-'.join([str(x).strip() for x in folder_parts if x]).strip('-')
-                log_folder_debug(fallback_sale, folder_name, 'FALLBACK')
-                if folder_name:
-                    _logger.info(f"⚠️ FALLBACK - Carpeta personalizada: {folder_name}")
-                    return folder_name
-                else:
-                    return fallback_sale.name
-        except Exception as e:
-            _logger.error(f"❌ Error en fallback: {e}")
-
-        # ÚLTIMO RECURSO
-        _logger.error("❌ NO SE PUDO DETERMINAR LA VENTA ACTUAL")
-        raise Exception(
-            "No se pudo determinar la venta actual. El contexto parece estar corrupto. "
-            "Por favor, RECARGA LA PÁGINA (F5) e intenta nuevamente."
-        )
+        # Sin venta identificable en la petición: carpeta genérica. NUNCA se adivina una
+        # venta (p. ej. "la más reciente"): metería el archivo en el expediente equivocado.
+        _logger.warning("[OneDrive] Sin venta en el contexto; se usa la carpeta genérica '%s'", NO_SALE_FOLDER)
+        return NO_SALE_FOLDER
 
     def _calculate_confidence(self, source_name, pattern):
         """Calcular nivel de confianza para un ID encontrado"""
@@ -557,7 +547,7 @@ class OneDriveDocument(models.Model):
 
         return safe_name
 
-    def _upload_file_to_folder(self, folder_id, headers):
+    def _upload_file_to_folder(self, folder_id, headers, keep_both=False):
         """Subir archivo a una carpeta específica de OneDrive"""
         try:
             import base64
@@ -567,6 +557,9 @@ class OneDriveDocument(models.Model):
 
             # URL para subir archivo
             upload_url = f'https://graph.microsoft.com/v1.0/me/drive/items/{folder_id}:/{self.upload_filename}:/content'
+            if keep_both:
+                # Carpeta compartida sin expediente: si el nombre existe, renombrar en vez de reemplazar.
+                upload_url += '?@microsoft.graph.conflictBehavior=rename'
 
             # Headers para subir archivo binario
             upload_headers = {
