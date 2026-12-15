@@ -248,7 +248,7 @@ class OneDriveAttachmentSync(models.Model):
         message = False
         html = False
         try:
-            resp = self._graph('POST', '%s/me/drive/items/%s/preview' % (GRAPH, item_id), token, json={})
+            resp = self._graph('POST', '%s/items/%s/preview' % (self.env['onedrive.settings']._graph_drive_base(), item_id), token, json={})
             if resp.status_code == 200:
                 html = self._build_preview_html(resp.json())
                 if not html:
@@ -446,7 +446,7 @@ class OneDriveAttachmentSync(models.Model):
         """Renombra la carpeta de un registro (p. ej. factura: Borrador-12 -> INV/2026/0001).
         Si falla (nombre ya usado, permisos...) se deja el nombre antiguo y se sigue."""
         try:
-            resp = self._graph('PATCH', '%s/me/drive/items/%s' % (GRAPH, mapped.folder_item_id), token, json={
+            resp = self._graph('PATCH', '%s/items/%s' % (self.env['onedrive.settings']._graph_drive_base(), mapped.folder_item_id), token, json={
                 'name': new_name, '@microsoft.graph.conflictBehavior': 'fail'})
             if resp.status_code == 200:
                 parent_path = (mapped.folder_path or '').rsplit('/', 1)[0]
@@ -467,9 +467,9 @@ class OneDriveAttachmentSync(models.Model):
         kwargs.setdefault('timeout', 60)
         return requests.request(method, url, headers=headers, **kwargs)
 
-    @staticmethod
-    def _item_base(parent_id):
-        return '%s/me/drive/%s' % (GRAPH, 'items/%s' % parent_id if parent_id else 'root')
+    def _item_base(self, parent_id):
+        base, root = self.env['onedrive.settings']._graph_drive()
+        return '%s/%s' % (base, 'items/%s' % parent_id if parent_id else root)
 
     def _ensure_folder(self, token, name, parent_id):
         base = self._item_base(parent_id)
@@ -494,7 +494,7 @@ class OneDriveAttachmentSync(models.Model):
 
     def _upload(self, token, folder_id, file_name, raw):
         quoted = urllib.parse.quote(file_name, safe='')
-        item_path = '%s/me/drive/items/%s:/%s' % (GRAPH, folder_id, quoted)
+        item_path = '%s/items/%s:/%s' % (self.env['onedrive.settings']._graph_drive_base(), folder_id, quoted)
 
         # Idempotencia: si un intento anterior subio el archivo pero se corto antes
         # de guardar el resultado, se adopta el existente (mismo nombre y tamaño).

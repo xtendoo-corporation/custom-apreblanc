@@ -192,15 +192,15 @@ class OneDriveService(models.AbstractModel):
             if account_type == 'personal':
                 # Para cuentas personales con auth delegada
                 if folder_id:
-                    return f'https://graph.microsoft.com/v1.0/me/drive/items/{folder_id}/children'
+                    return f"{self.env['onedrive.settings']._graph_drive_base()}/items/{folder_id}/children"
                 else:
-                    return 'https://graph.microsoft.com/v1.0/me/drive/root/children'
+                    return self.env['onedrive.settings']._graph_root_children_url()
             else:
                 # Para cuentas empresariales con auth delegada
                 if folder_id:
-                    return f'https://graph.microsoft.com/v1.0/me/drive/items/{folder_id}/children'
+                    return f"{self.env['onedrive.settings']._graph_drive_base()}/items/{folder_id}/children"
                 else:
-                    return 'https://graph.microsoft.com/v1.0/me/drive/root/children'
+                    return self.env['onedrive.settings']._graph_root_children_url()
         else:
             # Para autenticación de aplicación, no podemos usar /me
             # Necesitamos usar /users/{userId} o /sites/{siteId}
@@ -298,7 +298,7 @@ class OneDriveService(models.AbstractModel):
         """
         token = self._get_token()
         headers = {'Authorization': f'Bearer {token}'}
-        url = f'https://graph.microsoft.com/v1.0/me/drive/items/{onedrive_id}/content'
+        url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{onedrive_id}/content"
         resp = requests.get(url, headers=headers, stream=True)
         if resp.status_code != 200:
             _logger.error('Error descargando archivo OneDrive: %s', resp.text)
@@ -341,7 +341,7 @@ class OneDriveService(models.AbstractModel):
             'Authorization': f'Bearer {token}',
             'Content-Type': 'application/octet-stream',
         }
-        url = f'https://graph.microsoft.com/v1.0/me/drive/items/{folder_id}:/{file_name}:/content'
+        url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{folder_id}:/{file_name}:/content"
         resp = requests.put(url, headers=headers, data=file_content)
         if resp.status_code not in (200, 201):
             _logger.error('Error subiendo archivo OneDrive: %s', resp.text)

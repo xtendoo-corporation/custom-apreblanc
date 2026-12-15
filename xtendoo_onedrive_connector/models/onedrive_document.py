@@ -102,7 +102,7 @@ class OneDriveDocument(models.Model):
             raise UserError(_('Este documento todavía no está en OneDrive.'))
         if not self.web_url:
             token = self.env['onedrive.service']._get_token()
-            resp = requests.get('https://graph.microsoft.com/v1.0/me/drive/items/%s?$select=webUrl' % self.onedrive_id,
+            resp = requests.get('%s/items/%s?$select=webUrl' % (self.env['onedrive.settings']._graph_drive_base(), self.onedrive_id),
                                 headers={'Authorization': 'Bearer %s' % token}, timeout=30)
             if resp.status_code != 200 or not resp.json().get('webUrl'):
                 raise UserError(_('No se pudo obtener el enlace de OneDrive (%s). Prueba a sincronizar de nuevo.') % resp.status_code)
@@ -333,7 +333,7 @@ class OneDriveDocument(models.Model):
         """Renombrar una carpeta en OneDrive si su nombre no coincide con el deseado"""
         try:
             # Obtener información de la carpeta actual
-            folder_url = f'https://graph.microsoft.com/v1.0/me/drive/items/{folder_id}'
+            folder_url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{folder_id}"
             response = requests.get(folder_url, headers=headers, timeout=30)
 
             if response.status_code == 200:
@@ -353,6 +353,11 @@ class OneDriveDocument(models.Model):
 
         except Exception as e:
             raise Exception(f"Error en _rename_folder_if_needed: {str(e)}")
+
+    def _expedient_folder_name(self, sale_order):
+        """Nombre de carpeta del expediente: el mismo que usa la subida de adjuntos del chatter,
+        para que ambas vías acaben en la misma carpeta."""
+        return self.env['onedrive.attachment.sync']._get_record_folder_segments(sale_order)[-1]
 
     def _get_sale_name(self):
         """Nombre de la carpeta en OneDrive: person_under_study-client_id-expedient_number de la
@@ -396,12 +401,7 @@ class OneDriveDocument(models.Model):
                         new_env = self.env(cr=new_cr)
                         sale_order = new_env['sale.order'].browse(js_sale_id)
                         if sale_order.exists():
-                            folder_parts = [
-                                sale_order.person_under_study or '',
-                                sale_order.client_id or '',
-                                sale_order.expedient_number or ''
-                            ]
-                            folder_name = ''.join([str(x).strip() for x in folder_parts if x]).strip('-')
+                            folder_name = self._expedient_folder_name(sale_order)
                             log_folder_debug(sale_order, folder_name, 'JS')
                             if folder_name:
                                 _logger.info(f"✅ Carpeta personalizada: {folder_name}")
@@ -422,12 +422,7 @@ class OneDriveDocument(models.Model):
                     new_env = self.env(cr=new_cr)
                     sale_order = new_env['sale.order'].browse(context_sale_id)
                     if sale_order.exists():
-                        folder_parts = [
-                            sale_order.person_under_study or '',
-                            sale_order.client_id or '',
-                            sale_order.expedient_number or ''
-                        ]
-                        folder_name = '-'.join([str(x).strip() for x in folder_parts if x]).strip('-')
+                        folder_name = self._expedient_folder_name(sale_order)
                         log_folder_debug(sale_order, folder_name, 'CONTEXT')
                         if folder_name:
                             _logger.info(f"✅ Carpeta personalizada (contexto): {folder_name}")
@@ -478,10 +473,10 @@ class OneDriveDocument(models.Model):
 
             # Construir URL para buscar carpetas
             if parent_folder_id:
-                search_url = f'https://graph.microsoft.com/v1.0/me/drive/items/{parent_folder_id}/children'
+                search_url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{parent_folder_id}/children"
                 _logger.info(f"Buscando en carpeta padre ID: {parent_folder_id}")
             else:
-                search_url = 'https://graph.microsoft.com/v1.0/me/drive/root/children'
+                search_url = self.env['onedrive.settings']._graph_root_children_url()
                 _logger.info("Buscando en carpeta raíz")
 
             # Limpiar el nombre de carpeta de caracteres problemáticos para OneDrive
@@ -566,7 +561,7 @@ class OneDriveDocument(models.Model):
             file_content = base64.b64decode(self.upload_file)
 
             # URL para subir archivo
-            upload_url = f'https://graph.microsoft.com/v1.0/me/drive/items/{folder_id}:/{self.upload_filename}:/content'
+            upload_url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{folder_id}:/{self.upload_filename}:/content"
             if keep_both:
                 # Carpeta compartida sin expediente: si el nombre existe, renombrar en vez de reemplazar.
                 upload_url += '?@microsoft.graph.conflictBehavior=rename'

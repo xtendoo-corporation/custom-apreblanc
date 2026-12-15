@@ -1,6 +1,9 @@
-from odoo import models, fields, api
-from odoo.exceptions import ValidationError
+from odoo import models, fields, api, _
+from odoo.exceptions import UserError, ValidationError
+import base64
 import urllib.parse
+
+import requests
 
 class OneDriveSettings(models.Model):
     _name = 'onedrive.settings'
@@ -15,9 +18,19 @@ class OneDriveSettings(models.Model):
     onedrive_sync_folder = fields.Char('ID de Carpeta a Sincronizar', help='ID de la carpeta de OneDrive que quieres sincronizar. Déjalo en blanco para sincronizar la carpeta raíz.')
     onedrive_sync_folder_name = fields.Char('Nombre de Carpeta', help='Nombre legible de la carpeta de OneDrive configurada para sincronización.', readonly=True)
 
+    onedrive_sharepoint_url = fields.Char(
+        'URL de la carpeta de SharePoint',
+        help='Dirección (copiada del navegador) de la carpeta de SharePoint/OneDrive de empresa donde '
+             'se guardan los documentos. Déjalo vacío para usar el OneDrive personal del usuario. '
+             'Tras escribirla, pulsa "Detectar carpeta".')
+    onedrive_drive_id = fields.Char('ID de biblioteca (drive)', readonly=True)
+    onedrive_root_item_id = fields.Char('ID de la carpeta base', readonly=True)
+    onedrive_root_item_name = fields.Char('Carpeta base detectada', readonly=True)
+
     onedrive_root_path = fields.Char(
         'Ruta raíz de documentos', default='Apreblanc documentación/Apreblanc proyecto',
-        help='Carpetas (separadas por "/") donde se guarda todo en OneDrive. Dentro se crean '
+        help='Carpetas (separadas por "/") donde se guarda todo, dentro de la carpeta de SharePoint '
+             'detectada (o en la raíz del OneDrive personal si no hay ninguna). Dentro se crean '
              '"unidad técnica", "carteras" y "expedientes creados"; cada expediente '
              'tiene su carpeta dentro de "expedientes creados".')
 
@@ -29,7 +42,78 @@ class OneDriveSettings(models.Model):
         """Segmentos de la ruta raíz configurada (sin vacíos ni espacios sobrantes)."""
         path = (self.onedrive_root_path or '').replace('\\', '/')
         segments = [s.strip() for s in path.split('/') if s.strip()]
-        return segments or ['Apreblanc documentación', 'Apreblanc proyecto']
+        if segments or self.onedrive_root_item_id:
+            # Con carpeta de SharePoint detectada la ruta raíz puede quedar vacía:
+            # la estructura cuelga directamente de esa carpeta.
+            return segments
+        return ['Apreblanc documentación', 'Apreblanc proyecto']
+
+    @api.model
+    def _graph_drive(self):
+        """(base_url, root_ref) de Graph: la biblioteca configurada o el OneDrive personal.
+
+        - base_url: .../drives/<id>  (SharePoint)  o  .../me/drive
+        - root_ref: 'items/<id>' (carpeta base de SharePoint) o 'root'
+        """
+        settings = self.search([], limit=1)
+        if settings.onedrive_drive_id:
+            base = 'https://graph.microsoft.com/v1.0/drives/%s' % settings.onedrive_drive_id
+            root = 'items/%s' % settings.onedrive_root_item_id if settings.onedrive_root_item_id else 'root'
+            return base, root
+        return 'https://graph.microsoft.com/v1.0/me/drive', 'root'
+
+    @api.model
+    def _graph_drive_base(self):
+        return self._graph_drive()[0]
+
+    @api.model
+    def _graph_root_children_url(self):
+        base, root = self._graph_drive()
+        return '%s/%s/children' % (base, root)
+
+    @staticmethod
+    def _encode_share_url(url):
+        encoded = base64.urlsafe_b64encode(url.encode()).decode().rstrip('=')
+        return 'u!%s' % encoded
+
+    def write(self, vals):
+        res = super().write(vals)
+        if 'onedrive_drive_id' in vals or 'onedrive_root_item_id' in vals:
+            # Los ids de carpeta cacheados pertenecen a la biblioteca anterior.
+            self.env['onedrive.folder.map'].sudo().search([]).unlink()
+        return res
+
+    def action_detect_sharepoint_folder(self):
+        """Resuelve la URL pegada a (biblioteca, carpeta) con la API de enlaces de Graph."""
+        self.ensure_one()
+        url = (self.onedrive_sharepoint_url or '').strip()
+        if not url:
+            self.write({'onedrive_drive_id': False, 'onedrive_root_item_id': False,
+                        'onedrive_root_item_name': False})
+            return self._notify(_('Se usará el OneDrive personal del usuario.'), 'info')
+        token = self.env['onedrive.service']._get_token()
+        resp = requests.get(
+            'https://graph.microsoft.com/v1.0/shares/%s/driveItem?$select=id,name,folder,parentReference'
+            % self._encode_share_url(url),
+            headers={'Authorization': 'Bearer %s' % token}, timeout=30)
+        if resp.status_code != 200:
+            raise UserError(_('No se pudo acceder a esa carpeta (%s). Comprueba la URL y que el usuario '
+                              'autorizado tiene permiso sobre ella.\n%s') % (resp.status_code, resp.text[:300]))
+        item = resp.json()
+        drive_id = (item.get('parentReference') or {}).get('driveId')
+        if not drive_id or item.get('folder') is None:
+            raise UserError(_('La URL no corresponde a una carpeta de una biblioteca de documentos.'))
+        self.write({'onedrive_drive_id': drive_id, 'onedrive_root_item_id': item['id'],
+                    'onedrive_root_item_name': item.get('name')})
+        return self._notify(_('Carpeta detectada: %s') % item.get('name'), 'success')
+
+    @api.model
+    def _notify(self, message, kind):
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {'title': 'OneDrive / SharePoint', 'message': message, 'type': kind},
+        }
 
     onedrive_max_depth = fields.Integer(
         'Profundidad máxima', default=5,
