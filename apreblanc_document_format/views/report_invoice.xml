@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Factura rectificativa de cliente: importes impresos en negativo -->
+    <template id="report_invoice_document" inherit_id="account.report_invoice_document">
+        <xpath expr="//td[@name='td_price_unit']/span" position="replace">
+            <span t-if="not o._apreblanc_is_negative_in_report()" class="text-nowrap" t-field="line.price_unit"/>
+            <span t-else="" class="text-nowrap" t-out="-line.price_unit"
+                  t-options="{'widget': 'float', 'decimal_precision': 'Product Price'}"/>
+        </xpath>
+        <xpath expr="//td[@name='td_subtotal']/span" position="replace">
+            <span t-if="not o._apreblanc_is_negative_in_report()" class="text-nowrap" t-field="line.price_subtotal"/>
+            <span t-else="" class="text-nowrap" t-out="-line.price_subtotal"
+                  t-options="{'widget': 'monetary', 'display_currency': o.currency_id}"/>
+        </xpath>
+        <xpath expr="//span[@t-out='current_subtotal']" position="attributes">
+            <attribute name="t-out">-current_subtotal if o._apreblanc_is_negative_in_report() else current_subtotal</attribute>
+        </xpath>
+        <xpath expr="//t[@t-set='tax_totals']" position="attributes">
+            <attribute name="t-value">o._apreblanc_report_tax_totals()</attribute>
+        </xpath>
+    </template>
+
+    <template id="document_tax_totals_company_currency_template"
+              inherit_id="account.document_tax_totals_company_currency_template">
+        <xpath expr="//span[@t-out='abs(o.amount_total_signed)']" position="attributes">
+            <attribute name="t-out">-abs(o.amount_total_signed) if o._apreblanc_is_negative_in_report() else abs(o.amount_total_signed)</attribute>
+        </xpath>
+    </template>
+</odoo>
