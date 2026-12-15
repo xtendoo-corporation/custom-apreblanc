@@ -10,7 +10,10 @@ Flujo:
      borra de Odoo ni se borra nunca en OneDrive.
 
 Carpeta destino:  <raiz>/<carpeta del registro>/<archivo>
-  <raiz>  = onedrive_sync_folder_name de la configuracion, o "odoo".
+  <raiz>  = onedrive_root_path de la configuracion (por defecto
+            "Apreblanc documentación/Apreblanc proyecto"), con las subcarpetas fijas
+            "unidad técnica", "carteras" y "expedientes creados".
+  Los expedientes (sale.order) van en <raiz>/expedientes creados/<carpeta del registro>.
   <carpeta del registro> = persona-client_id-expediente (ventas) o display_name.
 El ID de la carpeta de cada registro se guarda en ``onedrive.folder.map`` para no
 buscar por nombre (OneDrive permite renombrar y la busqueda seria fragil).
@@ -409,15 +412,26 @@ class OneDriveAttachmentSync(models.Model):
         """Devuelve (id_carpeta, desde_cache). Renombra la carpeta si el registro cambio de nombre."""
         FolderMap = self.env['onedrive.folder.map'].sudo()
         segments = self._get_record_folder_segments(record)
-        root_name = _sanitize_name(settings.onedrive_sync_folder_name or 'odoo')
-        expected_path = '/'.join([root_name] + segments)
+        root_segments = [_sanitize_name(s) for s in settings._get_root_segments()]
+        is_expedient = record._name == 'sale.order'
+        if is_expedient:
+            root_segments.append(settings.EXPEDIENTS_FOLDER)
+        expected_path = '/'.join(root_segments + segments)
         mapped = FolderMap.search([('res_model', '=', record._name), ('res_id', '=', record.id)], limit=1)
         if mapped:
             current_name = (mapped.folder_path or '').rsplit('/', 1)[-1]
             if current_name != segments[-1]:
                 self._rename_folder(token, mapped, segments[-1])
             return mapped.folder_item_id, True
-        parent_id = self._ensure_folder(token, root_name, None)
+        parent_id = None
+        for segment in settings._get_root_segments():
+            parent_id = self._ensure_folder(token, _sanitize_name(segment), parent_id)
+        project_id = parent_id
+        # Estructura fija: unidad técnica / carteras / expedientes creados.
+        for fixed in settings.PROJECT_SUBFOLDERS:
+            fixed_id = self._ensure_folder(token, fixed, project_id)
+            if is_expedient and fixed == settings.EXPEDIENTS_FOLDER:
+                parent_id = fixed_id
         for segment in segments:
             parent_id = self._ensure_folder(token, segment, parent_id)
         FolderMap.create({

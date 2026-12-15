@@ -180,7 +180,7 @@ class OneDriveDocument(models.Model):
         """Subir archivo a OneDrive con estructura de carpetas específica"""
         # Oobtener el nombre de la carpeta raíz desde la configuración de OneDrive
         settings = self.env['onedrive.settings'].search([], limit=1)
-        ROOT_FOLDER_NAME = settings.onedrive_sync_folder_name or "odoo"
+        ROOT_FOLDER_NAME = '/'.join(settings._get_root_segments() + [settings.EXPEDIENTS_FOLDER])
 
         if not self.upload_file or not self.upload_filename:
             return {
@@ -219,7 +219,17 @@ class OneDriveDocument(models.Model):
                 }
 
             # Paso 1: Verificar/crear carpeta raíz "odoo"
-            root_folder_id = self._ensure_folder_exists(ROOT_FOLDER_NAME, None, headers)
+            # Raíz configurada + estructura fija; el expediente va en "expedientes creados".
+            project_id = None
+            for segment in settings._get_root_segments():
+                project_id = self._ensure_folder_exists(segment, project_id, headers)
+                if not project_id:
+                    break
+            root_folder_id = None
+            for fixed in (project_id and settings.PROJECT_SUBFOLDERS or ()):
+                fixed_id = self._ensure_folder_exists(fixed, project_id, headers)
+                if fixed == settings.EXPEDIENTS_FOLDER:
+                    root_folder_id = fixed_id
             if not root_folder_id:
                 return {
                     'type': 'ir.actions.client',

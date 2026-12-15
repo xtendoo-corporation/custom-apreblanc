@@ -15,6 +15,22 @@ class OneDriveSettings(models.Model):
     onedrive_sync_folder = fields.Char('ID de Carpeta a Sincronizar', help='ID de la carpeta de OneDrive que quieres sincronizar. Déjalo en blanco para sincronizar la carpeta raíz.')
     onedrive_sync_folder_name = fields.Char('Nombre de Carpeta', help='Nombre legible de la carpeta de OneDrive configurada para sincronización.', readonly=True)
 
+    onedrive_root_path = fields.Char(
+        'Ruta raíz de documentos', default='Apreblanc documentación/Apreblanc proyecto',
+        help='Carpetas (separadas por "/") donde se guarda todo en OneDrive. Dentro se crean '
+             '"unidad técnica", "carteras" y "expedientes creados"; cada expediente '
+             'tiene su carpeta dentro de "expedientes creados".')
+
+    # Subcarpetas fijas bajo la ruta raiz; los expedientes (sale.order) van en la ultima.
+    PROJECT_SUBFOLDERS = ('unidad técnica', 'carteras', 'expedientes creados')
+    EXPEDIENTS_FOLDER = 'expedientes creados'
+
+    def _get_root_segments(self):
+        """Segmentos de la ruta raíz configurada (sin vacíos ni espacios sobrantes)."""
+        path = (self.onedrive_root_path or '').replace('\\', '/')
+        segments = [s.strip() for s in path.split('/') if s.strip()]
+        return segments or ['Apreblanc documentación', 'Apreblanc proyecto']
+
     onedrive_max_depth = fields.Integer(
         'Profundidad máxima', default=5,
         help='Niveles de subcarpetas que explora la sincronización (1-20). '
