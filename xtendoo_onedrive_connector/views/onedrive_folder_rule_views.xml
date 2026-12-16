@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_onedrive_folder_rule_tree" model="ir.ui.view">
+        <field name="name">onedrive.folder.rule.tree</field>
+        <field name="model">onedrive.folder.rule</field>
+        <field name="arch" type="xml">
+            <tree string="Carpetas por cartera" editable="bottom">
+                <field name="sub_cartera_id"/>
+                <field name="folder_path"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="action_onedrive_folder_rule" model="ir.actions.act_window">
+        <field name="name">Carpetas por cartera</field>
+        <field name="res_model">onedrive.folder.rule</field>
+        <field name="view_mode">tree</field>
+    </record>
+
+    <menuitem
+        id="menu_onedrive_folder_rule"
+        name="Carpetas por cartera"
+        parent="base.menu_administration"
+        action="action_onedrive_folder_rule"
+        sequence="101"/>
+</odoo>

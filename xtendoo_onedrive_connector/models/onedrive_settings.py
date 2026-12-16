@@ -30,13 +30,14 @@ class OneDriveSettings(models.Model):
     onedrive_root_path = fields.Char(
         'Ruta raíz de documentos', default='Apreblanc documentación/Apreblanc proyecto',
         help='Carpetas (separadas por "/") donde se guarda todo, dentro de la carpeta de SharePoint '
-             'detectada (o en la raíz del OneDrive personal si no hay ninguna). Dentro se crean '
-             '"unidad técnica", "carteras" y "expedientes creados"; cada expediente '
-             'tiene su carpeta dentro de "expedientes creados".')
+             'detectada (o en la raíz del OneDrive personal si no hay ninguna). Dentro se crea '
+             '"Unidad técnica / Carteras / <cartera>" y, dentro de la cartera, la carpeta de cada '
+             'expediente. La cartera sale de las reglas "Carpetas por cartera"; lo que no tenga '
+             'regla va a GENERAL.')
 
-    # Subcarpetas fijas bajo la ruta raiz; los expedientes (sale.order) van en la ultima.
-    PROJECT_SUBFOLDERS = ('unidad técnica', 'carteras', 'expedientes creados')
-    EXPEDIENTS_FOLDER = 'expedientes creados'
+    # Estructura fija bajo la ruta raiz: Unidad técnica / Carteras / <cartera> / <registro>.
+    PORTFOLIO_BASE_FOLDERS = ('Unidad técnica', 'Carteras')
+    DEFAULT_PORTFOLIO_FOLDER = 'GENERAL'
 
     def _get_root_segments(self):
         """Segmentos de la ruta raíz configurada (sin vacíos ni espacios sobrantes)."""

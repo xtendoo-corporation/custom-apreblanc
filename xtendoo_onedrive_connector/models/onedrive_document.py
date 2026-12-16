@@ -178,9 +178,7 @@ class OneDriveDocument(models.Model):
 
     def action_upload_file(self):
         """Subir archivo a OneDrive con estructura de carpetas específica"""
-        # Oobtener el nombre de la carpeta raíz desde la configuración de OneDrive
         settings = self.env['onedrive.settings'].search([], limit=1)
-        ROOT_FOLDER_NAME = '/'.join(settings._get_root_segments() + [settings.EXPEDIENTS_FOLDER])
 
         if not self.upload_file or not self.upload_filename:
             return {
@@ -204,61 +202,37 @@ class OneDriveDocument(models.Model):
                 'Content-Type': 'application/json',
             }
 
-            # Obtener el nombre de la venta ANTES de crear/buscar carpetas
-            sale_name = self._get_sale_name()
-            if not sale_name:
-                return {
-                    'type': 'ir.actions.client',
-                    'tag': 'display_notification',
-                    'params': {
-                        'title': 'Error',
-                        'message': 'No se pudo determinar el nombre de la venta.',
-                        'type': 'warning',
-                        'sticky': True,
+            # Carpeta destino: la misma que usa la subida de adjuntos del chatter
+            # (raíz / Unidad técnica / Carteras / <cartera> / <expediente>).
+            # Sin venta identificable en la petición: GENERAL / "Sin expediente".
+            sale_order = self._get_context_sale_order()
+            Sync = self.env['onedrive.attachment.sync']
+            root_segments = list(settings._get_root_segments())
+            if sale_order:
+                folder_segments = (Sync._get_parent_segments(settings, sale_order)
+                                   + Sync._get_record_folder_segments(sale_order))
+            else:
+                folder_segments = (root_segments + list(settings.PORTFOLIO_BASE_FOLDERS)
+                                   + [settings.DEFAULT_PORTFOLIO_FOLDER, NO_SALE_FOLDER])
+            folder_path = '/'.join(folder_segments)
+            sale_folder_id = None
+            for segment in folder_segments:
+                sale_folder_id = self._ensure_folder_exists(segment, sale_folder_id, headers)
+                if not sale_folder_id:
+                    return {
+                        'type': 'ir.actions.client',
+                        'tag': 'display_notification',
+                        'params': {
+                            'title': 'Error',
+                            'message': f'No se pudo crear o encontrar la carpeta "{segment}" ({folder_path}).',
+                            'type': 'danger',
+                            'sticky': True,
+                        }
                     }
-                }
-
-            # Paso 1: Verificar/crear carpeta raíz "odoo"
-            # Raíz configurada + estructura fija; el expediente va en "expedientes creados".
-            project_id = None
-            for segment in settings._get_root_segments():
-                project_id = self._ensure_folder_exists(segment, project_id, headers)
-                if not project_id:
-                    break
-            root_folder_id = None
-            for fixed in (project_id and settings.PROJECT_SUBFOLDERS or ()):
-                fixed_id = self._ensure_folder_exists(fixed, project_id, headers)
-                if fixed == settings.EXPEDIENTS_FOLDER:
-                    root_folder_id = fixed_id
-            if not root_folder_id:
-                return {
-                    'type': 'ir.actions.client',
-                    'tag': 'display_notification',
-                    'params': {
-                        'title': 'Error',
-                        'message': f'No se pudo crear o encontrar la carpeta "{ROOT_FOLDER_NAME}".',
-                        'type': 'danger',
-                        'sticky': True,
-                    }
-                }
-
-            # Paso 2: Verificar/crear carpeta de la venta con el nombre correcto desde el inicio
-            sale_folder_id = self._ensure_folder_exists(sale_name, root_folder_id, headers)
-            if not sale_folder_id:
-                return {
-                    'type': 'ir.actions.client',
-                    'tag': 'display_notification',
-                    'params': {
-                        'title': 'Error',
-                        'message': f'No se pudo crear o encontrar la carpeta "{sale_name}".',
-                        'type': 'danger',
-                        'sticky': True,
-                    }
-                }
 
             # Paso 3: Subir el archivo a la carpeta de la venta
             file_data = self._upload_file_to_folder(
-                sale_folder_id, headers, keep_both=(sale_name == NO_SALE_FOLDER))
+                sale_folder_id, headers, keep_both=(not sale_order))
             if not file_data:
                 return {
                     'type': 'ir.actions.client',
@@ -280,7 +254,7 @@ class OneDriveDocument(models.Model):
                 'tag': 'display_notification',
                 'params': {
                     'title': '¡Archivo subido exitosamente!',
-                    'message': f'El archivo "{self.upload_filename}" se ha subido correctamente a OneDrive en la carpeta {ROOT_FOLDER_NAME}/{sale_name}/',
+                    'message': f'El archivo "{self.upload_filename}" se ha subido correctamente a OneDrive en la carpeta {folder_path}/',
                     'type': 'success',
                     'sticky': False,
                 }
@@ -359,24 +333,20 @@ class OneDriveDocument(models.Model):
         para que ambas vías acaben en la misma carpeta."""
         return self.env['onedrive.attachment.sync']._get_record_folder_segments(sale_order)[-1]
 
-    def _get_sale_name(self):
-        """Nombre de la carpeta en OneDrive: person_under_study-client_id-expedient_number de la
-        venta indicada por la petición (cookie/cabecera JS o params del contexto).
-        Si la petición no indica ninguna venta devuelve NO_SALE_FOLDER."""
+    def _get_context_sale_order(self):
+        """Venta (expediente) indicada por la petición: cookie/cabecera JS o params del contexto.
+        Devuelve un recordset vacío si la petición no indica ninguna. NUNCA se adivina una venta
+        (p. ej. "la más reciente"): metería el archivo en el expediente equivocado."""
         import logging
         _logger = logging.getLogger(__name__)
+        if 'sale.order' not in self.env:
+            return self.browse()
+        SaleOrder = self.env['sale.order']
 
-        def log_folder_debug(sale_order, folder_name, context_label):
-            _logger.info(f"[OneDrive][DEBUG] Contexto: {context_label} | SaleOrder ID: {getattr(sale_order, 'id', None)} | person_under_study: '{getattr(sale_order, 'person_under_study', None)}' | client_id: '{getattr(sale_order, 'client_id', None)}' | expedient_number: '{getattr(sale_order, 'expedient_number', None)}' | folder_name: '{folder_name}'")
-
-        # PRIORIDAD 0: CAAPTURAR DESDE JAVASCRIPT DEL NAVEGADOR
+        # PRIORIDAD 0: cookie/cabecera que pone el JavaScript del navegador.
         try:
-            request_obj = None
             import odoo.http
-            if hasattr(odoo.http, 'request') and odoo.http.request:
-                request_obj = odoo.http.request
-            elif self.env.context.get('request'):
-                request_obj = self.env.context.get('request')
+            request_obj = odoo.http.request if getattr(odoo.http, 'request', None) else self.env.context.get('request')
             if request_obj and hasattr(request_obj, 'httprequest'):
                 headers = getattr(request_obj.httprequest, 'headers', {})
                 cookies = getattr(request_obj.httprequest, 'cookies', {})
@@ -384,7 +354,6 @@ class OneDriveDocument(models.Model):
                 if 'odoo_current_sale_id' in cookies:
                     try:
                         js_sale_id = int(cookies['odoo_current_sale_id'])
-                        _logger.info(f"🍪 ID capturado desde cookie JavaScript: {js_sale_id}")
                     except (ValueError, TypeError):
                         pass
                 if not js_sale_id:
@@ -392,51 +361,35 @@ class OneDriveDocument(models.Model):
                         if 'sale' in header_name.lower() and 'id' in header_name.lower():
                             try:
                                 js_sale_id = int(header_value)
-                                _logger.info(f"📡 ID capturado desde header {header_name}: {js_sale_id}")
                                 break
                             except (ValueError, TypeError):
                                 continue
                 if js_sale_id:
-                    with self.env.registry.cursor() as new_cr:
-                        new_env = self.env(cr=new_cr)
-                        sale_order = new_env['sale.order'].browse(js_sale_id)
-                        if sale_order.exists():
-                            folder_name = self._expedient_folder_name(sale_order)
-                            log_folder_debug(sale_order, folder_name, 'JS')
-                            if folder_name:
-                                _logger.info(f"✅ Carpeta personalizada: {folder_name}")
-                                return folder_name
-                            else:
-                                return sale_order.name
-                        else:
-                            _logger.warning(f"⚠️ ID {js_sale_id} desde JavaScript no existe en BD")
+                    sale_order = SaleOrder.browse(js_sale_id).exists()
+                    if sale_order:
+                        return sale_order
+                    _logger.warning("ID de venta %s desde JavaScript no existe en BD", js_sale_id)
         except Exception as e:
-            _logger.error(f"❌ Error capturando desde JavaScript: {e}")
-        # PRIORIDAD 1: CONTEXTO
+            _logger.error("Error capturando la venta desde JavaScript: %s", e)
+
+        # PRIORIDAD 1: contexto.
         try:
             params = self.env.context.get('params', {})
-            _logger.info(f"Params del contexto: {params}")
             if params.get('model') == 'sale.order' and params.get('id'):
-                context_sale_id = params.get('id')
-                with self.env.registry.cursor() as new_cr:
-                    new_env = self.env(cr=new_cr)
-                    sale_order = new_env['sale.order'].browse(context_sale_id)
-                    if sale_order.exists():
-                        folder_name = self._expedient_folder_name(sale_order)
-                        log_folder_debug(sale_order, folder_name, 'CONTEXT')
-                        if folder_name:
-                            _logger.info(f"✅ Carpeta personalizada (contexto): {folder_name}")
-                            return folder_name
-                        else:
-                            return sale_order.name
-                    else:
-                        _logger.warning(f"⚠️ ID {context_sale_id} del contexto no existe")
+                sale_order = SaleOrder.browse(params['id']).exists()
+                if sale_order:
+                    return sale_order
+                _logger.warning("ID de venta %s del contexto no existe", params['id'])
         except Exception as e:
-            _logger.error(f"❌ Error en análisis temporal: {e}")
-        # Sin venta identificable en la petición: carpeta genérica. NUNCA se adivina una
-        # venta (p. ej. "la más reciente"): metería el archivo en el expediente equivocado.
+            _logger.error("Error leyendo la venta del contexto: %s", e)
         _logger.warning("[OneDrive] Sin venta en el contexto; se usa la carpeta genérica '%s'", NO_SALE_FOLDER)
-        return NO_SALE_FOLDER
+        return SaleOrder.browse()
+
+    def _get_sale_name(self):
+        """Nombre de la carpeta del expediente (person_under_study-client_id-expedient_number)
+        de la venta indicada por la petición, o NO_SALE_FOLDER si no hay ninguna."""
+        sale_order = self._get_context_sale_order()
+        return self._expedient_folder_name(sale_order) if sale_order else NO_SALE_FOLDER
 
     def _calculate_confidence(self, source_name, pattern):
         """Calcular nivel de confianza para un ID encontrado"""

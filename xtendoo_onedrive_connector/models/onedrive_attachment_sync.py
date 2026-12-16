@@ -9,11 +9,12 @@ Flujo:
      plano, con reintentos. Odoo sigue siendo la fuente de verdad: el archivo no se
      borra de Odoo ni se borra nunca en OneDrive.
 
-Carpeta destino:  <raiz>/<carpeta del registro>/<archivo>
-  <raiz>  = onedrive_root_path de la configuracion (por defecto
-            "Apreblanc documentación/Apreblanc proyecto"), con las subcarpetas fijas
-            "unidad técnica", "carteras" y "expedientes creados".
-  Los expedientes (sale.order) van en <raiz>/expedientes creados/<carpeta del registro>.
+Carpeta destino:  <raiz>/Unidad técnica/Carteras/<cartera>/<carpeta del registro>/<archivo>
+  <raiz>  = onedrive_root_path de la configuracion (puede ir vacia: entonces la estructura
+            cuelga de la carpeta de SharePoint detectada).
+  <cartera> = carpeta de la regla ``onedrive.folder.rule`` de la "Sub cartera" del expediente
+            (CAIXA, BBVA, CERBERUS/APPLE...). Sin regla, y para todo lo que no es un
+            expediente, GENERAL.
   <carpeta del registro> = persona-client_id-expediente (ventas) o display_name.
 El ID de la carpeta de cada registro se guarda en ``onedrive.folder.map`` para no
 buscar por nombre (OneDrive permite renombrar y la busqueda seria fragil).
@@ -408,39 +409,80 @@ class OneDriveAttachmentSync(models.Model):
         ir_model = self.env['ir.model'].sudo().with_context(lang='es_ES')._get(model)
         return ir_model.name if ir_model else None
 
+    @api.model
+    def _get_portfolio_segments(self, record):
+        """Carpetas de cartera bajo la raiz: [Unidad técnica, Carteras, <cartera>[, <subcartera>]].
+
+        Los expedientes (sale.order) usan la regla ``onedrive.folder.rule`` de su "Sub cartera"
+        (por ejemplo CAIXA o CERBERUS/APPLE). Todo lo demas, incluidos los registros que no
+        son expedientes, va a la carpeta GENERAL.
+        """
+        Settings = self.env['onedrive.settings']
+        segments = list(Settings.PORTFOLIO_BASE_FOLDERS)
+        portfolio = []
+        sub_cartera = getattr(record, 'sub_cartera_id', False) if record._name == 'sale.order' else False
+        if sub_cartera:
+            rule = self.env['onedrive.folder.rule'].sudo().search(
+                [('sub_cartera_id', '=', sub_cartera.id)], limit=1)
+            portfolio = rule.get_segments() if rule else []
+        return segments + [_sanitize_name(s) for s in (portfolio or [Settings.DEFAULT_PORTFOLIO_FOLDER])]
+
+    @api.model
+    def _get_parent_segments(self, settings, record):
+        """Ruta (desde la carpeta base) de la carpeta que contiene la carpeta del registro."""
+        return ([_sanitize_name(s) for s in settings._get_root_segments()]
+                + self._get_portfolio_segments(record))
+
+    def _ensure_path(self, token, segments):
+        """Crea (si faltan) las carpetas de ``segments`` y devuelve el id de la ultima."""
+        parent_id = None
+        for segment in segments:
+            parent_id = self._ensure_folder(token, segment, parent_id)
+        return parent_id
+
     def _get_record_folder(self, token, settings, record):
-        """Devuelve (id_carpeta, desde_cache). Renombra la carpeta si el registro cambio de nombre."""
+        """Devuelve (id_carpeta, desde_cache). Renombra la carpeta si el registro cambio de nombre
+        y la mueve si su cartera cambio."""
         FolderMap = self.env['onedrive.folder.map'].sudo()
-        segments = self._get_record_folder_segments(record)
-        root_segments = [_sanitize_name(s) for s in settings._get_root_segments()]
-        is_expedient = record._name == 'sale.order'
-        if is_expedient:
-            root_segments.append(settings.EXPEDIENTS_FOLDER)
-        expected_path = '/'.join(root_segments + segments)
+        record_segments = self._get_record_folder_segments(record)
+        parent_segments = self._get_parent_segments(settings, record) + record_segments[:-1]
+        expected_path = '/'.join(parent_segments + record_segments[-1:])
         mapped = FolderMap.search([('res_model', '=', record._name), ('res_id', '=', record.id)], limit=1)
         if mapped:
             current_name = (mapped.folder_path or '').rsplit('/', 1)[-1]
-            if current_name != segments[-1]:
-                self._rename_folder(token, mapped, segments[-1])
+            if current_name != record_segments[-1]:
+                self._rename_folder(token, mapped, record_segments[-1])
+            current_parent = (mapped.folder_path or '').rpartition('/')[0]
+            if current_parent != '/'.join(parent_segments):
+                self._move_folder(token, mapped, parent_segments)
             return mapped.folder_item_id, True
-        parent_id = None
-        for segment in settings._get_root_segments():
-            parent_id = self._ensure_folder(token, _sanitize_name(segment), parent_id)
-        project_id = parent_id
-        # Estructura fija: unidad técnica / carteras / expedientes creados.
-        for fixed in settings.PROJECT_SUBFOLDERS:
-            fixed_id = self._ensure_folder(token, fixed, project_id)
-            if is_expedient and fixed == settings.EXPEDIENTS_FOLDER:
-                parent_id = fixed_id
-        for segment in segments:
-            parent_id = self._ensure_folder(token, segment, parent_id)
+        folder_id = self._ensure_path(token, parent_segments + record_segments[-1:])
         FolderMap.create({
             'res_model': record._name,
             'res_id': record.id,
-            'folder_item_id': parent_id,
+            'folder_item_id': folder_id,
             'folder_path': expected_path,
         })
-        return parent_id, False
+        return folder_id, False
+
+    def _move_folder(self, token, mapped, parent_segments):
+        """Mueve la carpeta de un registro a otra carpeta (p. ej. al cambiar su sub cartera).
+        Si falla se deja donde estaba y se sigue."""
+        try:
+            new_parent_id = self._ensure_path(token, parent_segments)
+            resp = self._graph('PATCH', '%s/items/%s' % (
+                self.env['onedrive.settings']._graph_drive_base(), mapped.folder_item_id), token, json={
+                    'parentReference': {'id': new_parent_id},
+                    '@microsoft.graph.conflictBehavior': 'fail'})
+            if resp.status_code == 200:
+                name = (mapped.folder_path or '').rsplit('/', 1)[-1]
+                mapped.folder_path = '/'.join(parent_segments + [name])
+            else:
+                _logger.warning('[OneDrive adjuntos] no se pudo mover la carpeta a "%s": %s %s',
+                                '/'.join(parent_segments), resp.status_code, resp.text[:200])
+        except Exception as e:  # noqa: BLE001
+            _logger.warning('[OneDrive adjuntos] error moviendo carpeta a "%s": %s',
+                            '/'.join(parent_segments), e)
 
     def _rename_folder(self, token, mapped, new_name):
         """Renombra la carpeta de un registro (p. ej. factura: Borrador-12 -> INV/2026/0001).
