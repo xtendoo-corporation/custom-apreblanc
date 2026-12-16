@@ -417,73 +417,48 @@ class OneDriveDocument(models.Model):
         return confidence
 
     def _ensure_folder_exists(self, folder_name, parent_folder_id, headers):
-        """Verificar si existe una carpeta, si no existe la crea - CORREGIDO PARA USAR VENTA ACTUAL"""
+        """Devuelve el id de la carpeta ``folder_name`` dentro de ``parent_folder_id`` (o de la
+        carpeta base), creándola si no existe.
+
+        Se busca por ruta (``<padre>:/<nombre>``), igual que la subida de adjuntos: es
+        insensible a mayúsculas, como SharePoint, y no depende de listar los hijos (la lista
+        viene paginada y una cartera tiene miles de expedientes)."""
         import logging
+        import urllib.parse
         _logger = logging.getLogger(__name__)
 
+        safe_folder_name = self._sanitize_folder_name(folder_name)
+        settings = self.env['onedrive.settings']
+        if parent_folder_id:
+            base = f"{settings._graph_drive_base()}/items/{parent_folder_id}"
+        else:
+            base_url, root = settings._graph_drive()
+            base = f"{base_url}/{root}"
+        path_url = f"{base}:/{urllib.parse.quote(safe_folder_name, safe='')}"
         try:
-            _logger.info(f"=== Buscando/creando carpeta: '{folder_name}' ===")
-
-            # Construir URL para buscar carpetas
-            if parent_folder_id:
-                search_url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{parent_folder_id}/children"
-                _logger.info(f"Buscando en carpeta padre ID: {parent_folder_id}")
-            else:
-                search_url = self.env['onedrive.settings']._graph_root_children_url()
-                _logger.info("Buscando en carpeta raíz")
-
-            # Limpiar el nombre de carpeta de caracteres problemáticos para OneDrive
-            safe_folder_name = self._sanitize_folder_name(folder_name)
-            _logger.info(f"Nombre original: '{folder_name}' -> Nombre seguro: '{safe_folder_name}'")
-
-            # Obtener TODAS las carpetas para buscar la correcta
-            _logger.info(f"Obteniendo lista de carpetas desde: {search_url}")
-            response = requests.get(search_url, headers=headers, timeout=30)
-
+            response = requests.get(path_url, headers=headers, timeout=30)
             if response.status_code == 200:
-                data = response.json()
-                all_items = data.get('value', [])
-                _logger.info(f"Total de items encontrados: {len(all_items)}")
+                item = response.json()
+                if item.get('folder') is None:
+                    raise Exception(f'En OneDrive existe un archivo (no carpeta) llamado "{safe_folder_name}"')
+                return item['id']
+            if response.status_code != 404:
+                raise Exception(f"Error consultando carpeta {safe_folder_name}: {response.status_code} - {response.text}")
 
-                # Filtrar solo carpetas
-                folders = [item for item in all_items if item.get('folder') is not None]
-                _logger.info(f"Carpetas encontradas: {len(folders)}")
-
-                # Buscar carpeta con nombre exacto
-                for folder in folders:
-                    folder_name_found = folder.get('name', '')
-                    _logger.info(f"Comparando: '{safe_folder_name}' == '{folder_name_found}'")
-                    if folder_name_found == safe_folder_name:
-                        folder_id = folder['id']
-                        _logger.info(f"✅ Carpeta encontrada: '{folder_name_found}' con ID: {folder_id}")
-                        return folder_id
-
-                _logger.info(f"❌ No se encontró carpeta '{safe_folder_name}' - se creará nueva")
-            else:
-                _logger.error(f"Error obteniendo lista de carpetas: {response.status_code} - {response.text}")
-
-            # La carpeta no existe, crearla
-            _logger.info(f"Creando nueva carpeta: '{safe_folder_name}'")
-            create_data = {
-                "name": safe_folder_name,
-                "folder": {},
-                "@microsoft.graph.conflictBehavior": "rename"  # Renombrar automáticamente si hay conflicto
-            }
-
-            create_response = requests.post(search_url, headers=headers, json=create_data, timeout=30)
-            _logger.info(f"Respuesta de creación: {create_response.status_code}")
-
-            if create_response.status_code == 201:
-                folder_id = create_response.json()['id']
-                created_name = create_response.json().get('name', safe_folder_name)
-                _logger.info(f"✅ Carpeta creada exitosamente: '{created_name}' con ID: {folder_id}")
-                return folder_id
-            else:
-                raise Exception(f"Error creando carpeta {safe_folder_name}: {create_response.status_code} - {create_response.text}")
-
+            create_response = requests.post(f"{base}/children", headers=headers, json={
+                "name": safe_folder_name, "folder": {},
+                "@microsoft.graph.conflictBehavior": "fail",
+            }, timeout=30)
+            if create_response.status_code in (200, 201):
+                return create_response.json()['id']
+            if create_response.status_code == 409:  # otra subida la creó entre medias
+                response = requests.get(path_url, headers=headers, timeout=30)
+                if response.status_code == 200:
+                    return response.json()['id']
+            raise Exception(f"Error creando carpeta {safe_folder_name}: {create_response.status_code} - {create_response.text}")
         except Exception as e:
-            _logger.error(f"❌ Error en _ensure_folder_exists para {folder_name}: {str(e)}")
-            raise Exception(f"Error en _ensure_folder_exists para {folder_name}: {str(e)}")
+            _logger.error("Error en _ensure_folder_exists para %s: %s", folder_name, e)
+            raise Exception(f"Error en _ensure_folder_exists para {folder_name}: {e}")
 
     def _sanitize_folder_name(self, folder_name):
         """Limpiar el nombre de carpeta para OneDrive"""

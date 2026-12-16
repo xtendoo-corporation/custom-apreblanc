@@ -178,3 +178,27 @@ class TestPortfolioFolders(TransactionCase):
                 {'name': 'b.pdf', 'file_data': raw})
         self.assertEqual(graph.created_folders, ['Unidad técnica', 'Carteras', 'GENERAL', 'Sin expediente'])
         self.assertTrue(doc.onedrive_id)
+
+    def test_manual_upload_reuses_existing_folders_case_insensitive(self):
+        """SharePoint no distingue mayúsculas: 'Unidad técnica' y 'unidad técnica' son la misma carpeta."""
+        graph = _FakeGraph()
+        existing = {'unidad técnica': 'F-exist'}
+
+        def get(url, **kw):
+            import urllib.parse
+            if ':/' in url:
+                name = urllib.parse.unquote(url.rsplit(':/', 1)[1]).lower()
+                if name in existing:
+                    return SimpleNamespace(status_code=200, text='', json=lambda: {'id': existing[name], 'folder': {}})
+                return SimpleNamespace(status_code=404, text='', json=lambda: {})
+            return graph.get(url, **kw)
+        raw = base64.b64encode(b'%PDF-1.4 x')
+        with patch(DOC + '.requests.get', get), patch(DOC + '.requests.post', graph.post), \
+                patch(DOC + '.requests.put', graph.put), \
+                patch('odoo.addons.xtendoo_onedrive_connector.models.onedrive_service.'
+                      'OneDriveService._get_token', return_value='tok'):
+            self.env['onedrive.document'].with_context(mail_create_nolog=True).create(
+                {'name': 'c.pdf', 'file_data': raw})
+        # 'Unidad técnica' ya existía (en minúsculas): no se vuelve a crear ni se duplica.
+        self.assertNotIn('Unidad técnica', graph.created_folders)
+        self.assertEqual(graph.created_folders, ['Carteras', 'GENERAL', 'Sin expediente'])

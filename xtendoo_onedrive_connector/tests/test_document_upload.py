@@ -24,6 +24,8 @@ class _FakeGraph:
         self.created_folders, self.puts = [], []
 
     def get(self, url, **kw):
+        if ':/' in url:   # consulta de carpeta por ruta: no existe
+            return _Resp(404, {})
         return _Resp(200, {'value': []})
 
     def post(self, url, json=None, **kw):
