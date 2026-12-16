@@ -13,7 +13,7 @@ Carpeta destino:  <raiz>/Unidad técnica/Carteras/<cartera>/<carpeta del registr
   <raiz>  = onedrive_root_path de la configuracion (puede ir vacia: entonces la estructura
             cuelga de la carpeta de SharePoint detectada).
   <cartera> = carpeta de la regla ``onedrive.folder.rule`` de la "Sub cartera" del expediente
-            (CAIXA, BBVA, CERBERUS/APPLE...). Sin regla, y para todo lo que no es un
+            o, si no tiene, de su cliente (CAIXA, BBVA, CERBERUS/APPLE...). Sin regla, y para todo lo que no es un
             expediente, GENERAL.
   <carpeta del registro> = persona-client_id-expediente (ventas) o display_name.
 El ID de la carpeta de cada registro se guarda en ``onedrive.folder.map`` para no
@@ -414,17 +414,21 @@ class OneDriveAttachmentSync(models.Model):
         """Carpetas de cartera bajo la raiz: [Unidad técnica, Carteras, <cartera>[, <subcartera>]].
 
         Los expedientes (sale.order) usan la regla ``onedrive.folder.rule`` de su "Sub cartera"
-        (por ejemplo CAIXA o CERBERUS/APPLE). Todo lo demas, incluidos los registros que no
+        o, si no tiene, de su cliente (por ejemplo CAIXA o CERBERUS/APPLE). Todo lo demas, incluidos los registros que no
         son expedientes, va a la carpeta GENERAL.
         """
         Settings = self.env['onedrive.settings']
         segments = list(Settings.PORTFOLIO_BASE_FOLDERS)
         portfolio = []
-        sub_cartera = getattr(record, 'sub_cartera_id', False) if record._name == 'sale.order' else False
-        if sub_cartera:
-            rule = self.env['onedrive.folder.rule'].sudo().search(
-                [('sub_cartera_id', '=', sub_cartera.id)], limit=1)
-            portfolio = rule.get_segments() if rule else []
+        if record._name == 'sale.order':
+            # Primero la "Sub cartera" del expediente; si esta vacia (la mayoria de los
+            # expedientes antiguos), el cliente, que es el contacto "Solvia, Caixa" / "Solvia, BBVA".
+            for partner in (getattr(record, 'sub_cartera_id', False), getattr(record, 'partner_id', False)):
+                rule = partner and self.env['onedrive.folder.rule'].sudo().search(
+                    [('sub_cartera_id', '=', partner.id)], limit=1)
+                if rule:
+                    portfolio = rule.get_segments()
+                    break
         return segments + [_sanitize_name(s) for s in (portfolio or [Settings.DEFAULT_PORTFOLIO_FOLDER])]
 
     @api.model

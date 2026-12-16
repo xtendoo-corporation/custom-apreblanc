@@ -6,7 +6,7 @@ from odoo.exceptions import ValidationError
 class OneDriveFolderRule(models.Model):
     """Carpeta de cartera de OneDrive que corresponde a una sub cartera de Odoo.
 
-    Los expedientes (sale.order) cuya "Sub cartera" tenga una regla cuelgan de
+    Los expedientes (sale.order) cuya "Sub cartera" (o, si no tiene, su cliente) tenga regla cuelgan de
     ``Unidad técnica / Carteras / <ruta de la regla> / <expediente>``. Sin regla van
     a la carpeta GENERAL.
     """
@@ -16,7 +16,8 @@ class OneDriveFolderRule(models.Model):
 
     sub_cartera_id = fields.Many2one(
         'res.partner', 'Sub cartera', required=True, ondelete='cascade',
-        help='Contacto que se elige en el campo "Sub cartera" del expediente.')
+        help='Contacto que se elige en el campo "Sub cartera" del expediente o, si esta vacio, '
+             'el cliente del expediente.')
     folder_path = fields.Char(
         'Carpeta de la cartera', required=True,
         help='Ruta dentro de "Carteras", separada por "/". Por ejemplo: CAIXA o CERBERUS/APPLE.')

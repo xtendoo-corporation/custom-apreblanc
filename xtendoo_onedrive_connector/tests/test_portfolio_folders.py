@@ -78,9 +78,9 @@ class TestPortfolioFolders(TransactionCase):
         Rule.create({'sub_cartera_id': cls.caixa.id, 'folder_path': 'CAIXA'})
         Rule.create({'sub_cartera_id': cls.apple.id, 'folder_path': 'CERBERUS / APPLE'})
 
-    def _sale(self, sub_cartera=False, rec_id=1):
+    def _sale(self, sub_cartera=False, rec_id=1, partner=False):
         return SimpleNamespace(
-            _name='sale.order', id=rec_id, display_name='S%05d' % rec_id, sub_cartera_id=sub_cartera,
+            _name='sale.order', id=rec_id, display_name='S%05d' % rec_id, sub_cartera_id=sub_cartera, partner_id=partner,
             person_under_study_id=SimpleNamespace(name='Tamara Bayona'),
             client_id='P-420835', expedient_number='C2-04629-0001')
 
@@ -94,6 +94,14 @@ class TestPortfolioFolders(TransactionCase):
         general = ['Unidad técnica', 'Carteras', 'GENERAL']
         self.assertEqual(seg(self._sale(self.otra)), general)
         self.assertEqual(seg(self._sale(False)), general)
+
+    def test_client_is_used_when_sub_cartera_is_empty(self):
+        seg = self.Sync._get_portfolio_segments
+        self.assertEqual(seg(self._sale(False, partner=self.caixa)), ['Unidad técnica', 'Carteras', 'CAIXA'])
+        # La sub cartera manda sobre el cliente.
+        self.assertEqual(seg(self._sale(self.apple, partner=self.caixa)),
+                         ['Unidad técnica', 'Carteras', 'CERBERUS', 'APPLE'])
+        self.assertEqual(seg(self._sale(False, partner=self.otra)), ['Unidad técnica', 'Carteras', 'GENERAL'])
 
     def test_non_expedients_go_to_general(self):
         partner = SimpleNamespace(_name='res.partner', id=5, display_name='Juan', name='Juan',
