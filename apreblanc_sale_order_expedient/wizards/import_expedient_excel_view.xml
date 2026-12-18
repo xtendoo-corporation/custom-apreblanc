@@ -15,6 +15,9 @@
                             <field name="excel_file" filename="file_name"/>
                             <field name="file_name" invisible="1"/>
                             <field name="partner_id" options="{'no_create': True}" string="Cliente" required="1"/>
+                            <field name="sub_cartera_id" options="{'no_create': True}" invisible="sub_cartera_from_column"/>
+                            <field name="sub_cartera_from_column"/>
+                            <field name="default_manager_id" options="{'no_create': True, 'no_open': True}"/>
                             <field name="expedient_type" options="{'no_create': True, 'no_open': True}"/>
                         </group>
 

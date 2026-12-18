@@ -4,9 +4,28 @@ from odoo.exceptions import UserError, ValidationError
 import base64
 import io
 import logging
+import re
+import unicodedata
 import xlrd
 
 _logger = logging.getLogger(__name__)
+
+# Alias de analistas cuyo nombre corto en el Excel no basta para identificar al
+# usuario (p. ej. "SONIA" debe ser Sonia Escribano y no Sonia Castro).
+MANAGER_ALIASES = {
+    'sonia': 'sonia escribano',
+}
+
+# Analistas que ya no forman parte del equipo: nunca se les asigna un
+# expediente aunque exista un usuario con su nombre; se usa el gestor por defecto.
+MANAGER_EXCLUDED = {'oriol'}
+
+
+def _normalize(text):
+    """Minúsculas, sin acentos ni espacios repetidos."""
+    text = unicodedata.normalize('NFKD', str(text or ''))
+    text = ''.join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r'\s+', ' ', text).strip().lower()
 
 
 class ImportExpedientExcel(models.TransientModel):
@@ -22,6 +41,26 @@ class ImportExpedientExcel(models.TransientModel):
         string='Cliente',
         required=True,
         help='Cliente al que se asignarán todos los expedientes importados'
+    )
+
+    sub_cartera_id = fields.Many2one(
+        'res.partner',
+        string='Sub cartera',
+        help='Sub cartera que se asigna a todos los expedientes '
+             '(salvo que se tome de la columna C).',
+    )
+    sub_cartera_from_column = fields.Boolean(
+        string='Subcartera desde la columna C',
+        help='Toma la sub cartera del texto de la columna C (p. ej. Apple, '
+             'Divarian, Jaguar...), buscándola entre los contactos hijos del '
+             'cliente. Es lo que se usa en los Excel de Cerberus.',
+    )
+    default_manager_id = fields.Many2one(
+        'res.users',
+        string='Gestor por defecto',
+        default=lambda self: self.env.user,
+        help='Gestor que se asigna cuando el analista de la columna A no se '
+             'encuentra (o es ambiguo) entre los usuarios de Odoo.',
     )
 
     # Opciones de importación
@@ -56,6 +95,45 @@ class ImportExpedientExcel(models.TransientModel):
         default='draft',
         string='Estado'
     )
+
+    def _resolve_manager(self, name, cache, log, row):
+        """Devuelve el usuario gestor para el nombre de la columna A."""
+        key = _normalize(name)
+        if not key:
+            return self.default_manager_id
+        if key in cache:
+            user = cache[key]
+        else:
+            token = MANAGER_ALIASES.get(key, key)
+            users = self.env['res.users'].search([('share', '=', False)])
+            if token.split(' ')[0] in MANAGER_EXCLUDED:
+                users = users.browse()
+            candidates = users.filtered(
+                lambda u: '(copia)' not in _normalize(u.name)
+                and (_normalize(u.name) == token
+                     or _normalize(u.name).startswith(token + ' '))
+            )
+            user = candidates if len(candidates) == 1 else False
+            if not user:
+                reason = 'ambiguo' if candidates else 'no encontrado o excluido'
+                log.append(
+                    f"Gestor '{name}' {reason}: se usa el gestor por defecto "
+                    f"({self.default_manager_id.name})"
+                )
+            cache[key] = user
+        return user or self.default_manager_id
+
+    def _resolve_sub_cartera(self, name, cache):
+        """Busca la sub cartera por nombre entre los hijos del cliente."""
+        key = _normalize(name)
+        if not key:
+            return False
+        if key not in cache:
+            children = self.partner_id.child_ids.filtered(
+                lambda p: _normalize(p.name) == key
+            )
+            cache[key] = children[:1]
+        return cache[key]
 
     def action_import_excel(self):
         """Importar datos de expedientes desde archivo Excel"""
@@ -103,6 +181,18 @@ class ImportExpedientExcel(models.TransientModel):
                 self.expedient_type
             )
             type_id_vals = sale_order_type.id if sale_order_type else False
+            manager_cache = {}
+            sub_cartera_cache = {}
+            warned = set()
+
+            # La fecha de cierre es la columna "Fecha cierre..."; si no hay
+            # cabecera reconocible se mantiene la posición histórica (M).
+            end_date_col = 12
+            for col in range(sheet.ncols):
+                header = str(sheet.cell_value(0, col)).strip().lower()
+                if header.startswith('fecha cierre'):
+                    end_date_col = col
+                    break
 
             # Leer datos desde la segunda fila (índice 1), asumiendo que la primera fila es encabezado
             for row_index in range(1, sheet.nrows):
@@ -116,6 +206,9 @@ class ImportExpedientExcel(models.TransientModel):
                             'progress_text': f'Procesando registro {row_index}/{total_rows} ({int(progress_percent)}%)'
                         })
                         self.env.cr.commit()  # Forzar actualización de la UI
+
+                    # Savepoint por fila: un error no debe invalidar el lote
+                    self.env.cr.execute('SAVEPOINT import_row')
 
                     # Columna B (índice 1): Ahora es "person_under_study" en lugar del nombre del cliente
                     person_under_study = sheet.cell_value(row_index, 1)
@@ -183,6 +276,33 @@ class ImportExpedientExcel(models.TransientModel):
                         'person_under_study_id': person_under_study_id,  # Many2one a res.partner
                         'person_type': person_type,  # Tipo de persona (física/jurídica)
                     }
+
+                    # Columna A: gestor de la operación
+                    new_warnings = []
+                    manager = self._resolve_manager(
+                        sheet.cell_value(row_index, 0), manager_cache,
+                        new_warnings, row_index)
+                    if manager:
+                        vals['expedient_manager_id'] = manager.id
+
+                    # Sub cartera: columna C (Cerberus) o la fijada en el asistente
+                    sub_cartera = self.sub_cartera_id
+                    if self.sub_cartera_from_column:
+                        cartera_name = sheet.cell_value(row_index, 2)
+                        found = self._resolve_sub_cartera(
+                            cartera_name, sub_cartera_cache)
+                        if found:
+                            sub_cartera = found
+                        elif _normalize(cartera_name):
+                            new_warnings.append(
+                                f"Subcartera '{cartera_name}' no encontrada "
+                                f"entre los contactos de {self.partner_id.name}")
+                    if sub_cartera:
+                        vals['sub_cartera_id'] = sub_cartera.id
+                    for warning in new_warnings:
+                        if warning not in warned:
+                            warned.add(warning)
+                            log_messages.append(f"Fila {row_index + 1}: {warning}")
 
                     if type_id_vals:
                         vals['type_id'] = type_id_vals  # Tipo de venta basado en el tipo de expediente
@@ -264,7 +384,8 @@ class ImportExpedientExcel(models.TransientModel):
                                 'rechazada': 'rechazada',
                                 'cancelada': 'cancelada',
                                 'CANCELADA': 'cancelada',
-                                'cn': 'cancelada'
+                                'cn': 'cancelada',
+                                'denegada': 'rechazada',
                             }
 
                             if state_value in state_mapping:
@@ -278,9 +399,9 @@ class ImportExpedientExcel(models.TransientModel):
                                         log_messages.append(f"Fila {row_index + 1}: Estado '{state_value}' mapeado a '{value}' por coincidencia parcial")
                                         break
 
-                    # Obtener valor de columna M: expedient_date_end (índice 12)
-                    if sheet.ncols > 12:
-                        end_date_value = sheet.cell_value(row_index, 12)
+                    # Fecha de cierre (columna "Fecha cierre...", por defecto M)
+                    if sheet.ncols > end_date_col:
+                        end_date_value = sheet.cell_value(row_index, end_date_col)
                         if isinstance(end_date_value, (int, float)) and end_date_value:
                             # Convertir el número de Excel a fecha
                             try:
@@ -351,7 +472,16 @@ class ImportExpedientExcel(models.TransientModel):
                     # Crear o actualizar el registro
                     if existing_order:
                         # Siempre actualizamos registros existentes
-                        existing_order.write(vals)
+                        # Solo se escriben los valores que cambian: reescribir el
+                        # cliente/sub cartera recalcula la tarifa y Odoo lo
+                        # prohíbe en pedidos confirmados.
+                        changed = {
+                            k: v for k, v in vals.items()
+                            if existing_order._fields[k].convert_to_write(
+                                existing_order[k], existing_order) != v
+                        }
+                        existing_order.with_context(
+                            tracking_disable=True).write(changed)
                         updated += 1
                         log_messages.append(f"Fila {row_index + 1}: Actualizado - {client_id}/{expedient_number}")
                     else:
@@ -369,11 +499,17 @@ class ImportExpedientExcel(models.TransientModel):
                         vals.update({
                             'state': 'draft',
                         })
-                        self.env['sale.order'].create(vals)
+                        self.env['sale.order'].with_context(
+                            tracking_disable=True,
+                            mail_create_nolog=True,
+                            mail_auto_subscribe_no_notify=True,
+                        ).create(vals)
                         created += 1
                         log_messages.append(f"Fila {row_index + 1}: Creado - {client_id}/{expedient_number}")
 
                 except Exception as row_error:
+                    self.env.cr.execute('ROLLBACK TO SAVEPOINT import_row')
+                    self.env.invalidate_all()
                     failed += 1
                     log_messages.append(f"Fila {row_index + 1}: Error - {str(row_error)}")
                     _logger.error(f"Error en fila {row_index + 1}: {str(row_error)}")
