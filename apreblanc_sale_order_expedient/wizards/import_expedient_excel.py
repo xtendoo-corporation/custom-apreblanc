@@ -469,6 +469,12 @@ class ImportExpedientExcel(models.TransientModel):
                     except Exception as mapping_error:
                         _logger.error(f"Error en mapeo de campos adicionales: {mapping_error}")
 
+                    # La fecha de inicio del expediente es la fecha de recepción
+                    # del Excel (create() la fija a "ahora", se corrige tras crear).
+                    start_date = vals.get('date_reception')
+                    if start_date:
+                        vals['expedient_date_start'] = start_date
+
                     # Crear o actualizar el registro
                     if existing_order:
                         # Siempre actualizamos registros existentes
@@ -499,11 +505,14 @@ class ImportExpedientExcel(models.TransientModel):
                         vals.update({
                             'state': 'draft',
                         })
-                        self.env['sale.order'].with_context(
+                        new_order = self.env['sale.order'].with_context(
                             tracking_disable=True,
                             mail_create_nolog=True,
                             mail_auto_subscribe_no_notify=True,
                         ).create(vals)
+                        if start_date:
+                            # create() fuerza expedient_date_start a la hora actual
+                            new_order.write({'expedient_date_start': start_date})
                         created += 1
                         log_messages.append(f"Fila {row_index + 1}: Creado - {client_id}/{expedient_number}")
 
