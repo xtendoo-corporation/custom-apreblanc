@@ -26,10 +26,10 @@ class SaleOrderPostIncidencia(models.Model):
     )
     selected = fields.Selection(
         [
-            ("apreblac", "Apreblac"),
+            ("apreblac", "Apreblanc"),
             ("cliente_estudiar", "Cliente a estudiar"),
         ],
-        string="Responsable de la re-revision",
+        string="Responsable de la revisión",
         required=True,
     )
     prioridad = fields.Selection(
