@@ -316,7 +316,8 @@
         <field name="arch" type="xml">
             <tree string="Expedientes Postpago" decoration-danger="post_incidencia_activa"
                 decoration-bf="post_incidencia_activa">
-                <field name="partner_id" />
+                <field name="sub_cartera_id" />
+                <field name="partner_id" optional="hide" />
                 <field name="client_id" />
                 <field name="expedient_number" />
                 <field name="name" />
@@ -423,7 +424,8 @@
             <tree string="Expedientes Pre-pagados" decoration-danger="post_incidencia_activa"
                 decoration-bf="post_incidencia_activa">
                 <!-- Nota: Cambiado de "Expedientes Pre-pagados" a "Pedidos de Venta Pre-pagados" -->
-                <field name="partner_id" />
+                <field name="sub_cartera_id" />
+                <field name="partner_id" optional="hide" />
                 <field name="client_id" />
                 <field name="expedient_number" />
                 <field name="name" />
