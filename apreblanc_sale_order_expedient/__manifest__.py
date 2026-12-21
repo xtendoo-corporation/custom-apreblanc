@@ -1,6 +1,6 @@
 {
     'name': 'Apreblanc Sale Order Expedient',
-    'version': '17.0.1.0.0',
+    'version': '17.0.1.0.1',
     'category': 'Sales',
     'summary': 'Adds expedient management to sales orders for Apreblanc',
     'author': 'Xtendoo Software SLU,' 'Daniel Doomínguez',
