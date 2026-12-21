@@ -1252,9 +1252,9 @@ class SaleOrder(models.Model):
             if errors:
                 raise ValidationError(
                     _(
-                        "No se puede confirmar el expediente porque faltan campos obligatorios:\n\n%s"
+                        "No se puede confirmar el expediente %s porque faltan campos obligatorios:\n\n%s"
                     )
-                    % "\n".join(errors)
+                    % (order.name, "\n".join(errors))
                 )
 
         # Filtrar líneas que no cumplan la regla antes de confirmar
