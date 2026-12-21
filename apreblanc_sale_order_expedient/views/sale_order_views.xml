@@ -225,7 +225,7 @@
                 <page name="request" string="Petición"
                     invisible="expedient_type == 'none' or not context.get('show_as_expedient')">
                     <field name="request"
-                        readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin"
+                        readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin and not post_incidencia_activa"
                         placeholder="Detalles de la petición del expediente..."
                         nolabel="1" />
                 </page>
@@ -234,7 +234,7 @@
                 <page name="summary" string="Resumen"
                     invisible="expedient_type == 'none' or not context.get('show_as_expedient')">
                     <field name="summary"
-                        readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin"
+                        readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin and not post_incidencia_activa"
                         placeholder="Resumen del expediente..."
                         nolabel="1" />
                 </page>
@@ -259,7 +259,7 @@
                 <page name="authorization" string="Autorización"
                     invisible="expedient_type == 'none' or not context.get('show_as_expedient')">
                     <field name="authorization"
-                        readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin"
+                        readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin and not post_incidencia_activa"
                         placeholder="Detalles de la autorización del expediente..."
                         nolabel="1" />
                 </page>
