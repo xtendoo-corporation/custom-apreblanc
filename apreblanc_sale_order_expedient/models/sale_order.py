@@ -279,7 +279,7 @@ class SaleOrder(models.Model):
         for order in self:
             order.return_count = len(order.expedient_return_history_ids)
 
-    @api.depends("date_order", "expedient_date_end", "expedient_state")
+    @api.depends("expedient_date_start", "expedient_date_end", "expedient_state")
     def _compute_expedient_resolution_time(self):
         """Calcula el tiempo transcurrido entre la fecha de inicio y fin del expediente"""
         for order in self:
@@ -289,12 +289,12 @@ class SaleOrder(models.Model):
 
             # Solo calcular si tenemos ambas fechas y el estado es apropiado
             if (
-                order.date_order
+                order.expedient_date_start
                 and order.expedient_date_end
                 and order.expedient_state in ["aprobada", "rechazada"]
             ):
 
-                start_date = fields.Datetime.from_string(order.date_order)
+                start_date = fields.Datetime.from_string(order.expedient_date_start)
                 end_date = fields.Datetime.from_string(order.expedient_date_end)
 
                 # Asegurarse de que la fecha de fin es posterior a la de inicio
@@ -1620,6 +1620,40 @@ class SaleOrder(models.Model):
         result = super().write(vals)
         self._auto_confirm_after_write()
         return result
+
+    @api.constrains("expedient_date_start", "expedient_date_end")
+    def _check_expedient_dates(self):
+        """La fecha de fin no puede ser anterior a la de inicio.
+
+        El importador de Excel lo omite por contexto: carga histórico tal cual.
+        """
+        if self.env.context.get("skip_expedient_dates_check"):
+            return
+        for record in self:
+            if (
+                record.expedient_type != "none"
+                and record.expedient_date_start
+                and record.expedient_date_end
+                and record.expedient_date_end < record.expedient_date_start
+            ):
+                start = fields.Datetime.context_timestamp(
+                    record, record.expedient_date_start
+                )
+                end = fields.Datetime.context_timestamp(
+                    record, record.expedient_date_end
+                )
+                raise ValidationError(
+                    _(
+                        "El fin del expediente %s (%s) no puede ser anterior a su "
+                        "fecha de inicio (%s). Si deja el fin vacío, se rellenará "
+                        "con la hora actual al aprobarlo o rechazarlo."
+                    )
+                    % (
+                        record.name,
+                        end.strftime("%d/%m/%Y %H:%M:%S"),
+                        start.strftime("%d/%m/%Y %H:%M:%S"),
+                    )
+                )
 
     @api.constrains("parts_involved", "account_numbers")
     def _check_positive_values(self):
