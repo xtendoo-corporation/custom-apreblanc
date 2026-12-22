@@ -1071,11 +1071,14 @@ class SaleOrder(models.Model):
             ):
                 record.write({"state": "sale"})
 
-            # Actualizar estado del expediente y fecha de fin
+            # Actualizar estado del expediente y fecha de fin.
+            # Se respeta la fecha de fin indicada por el usuario; solo se
+            # usa la fecha actual si el campo está vacío.
+            end_date = record.expedient_date_end or now
             record.write(
                 {
                     "expedient_state": "aprobada",
-                    "expedient_date_end": now,
+                    "expedient_date_end": end_date,
                 }
             )
 
@@ -1083,7 +1086,7 @@ class SaleOrder(models.Model):
             resolution_time = record.expedient_resolution_time or "No disponible"
             record.message_post(
                 body=_("Expediente aprobado el %s. Tiempo de resolución: %s")
-                % (fields.Datetime.to_string(now), resolution_time),
+                % (fields.Datetime.to_string(end_date), resolution_time),
                 message_type="notification",
             )
 
@@ -1092,8 +1095,9 @@ class SaleOrder(models.Model):
         Reject the expedient and convert quotation to sale order.
         """
         for record in self:
-            # Registrar fecha y hora de rechazo
-            now = fields.Datetime.now()
+            # Registrar fecha y hora de rechazo: se respeta la fecha de fin
+            # indicada por el usuario; solo se usa la actual si está vacía.
+            now = record.expedient_date_end or fields.Datetime.now()
             record.write({"expedient_date_end": now})
 
             # First confirm the sale order if it's a quotation
