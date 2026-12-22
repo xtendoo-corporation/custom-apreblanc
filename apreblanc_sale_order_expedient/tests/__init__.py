@@ -1,4 +1,5 @@
 from . import common
+from . import test_expedient_dates
 from . import test_expedient_return_reason
 from . import test_pre_paid_expedient
 from . import test_res_partner
