@@ -124,7 +124,13 @@ class SaleOrder(models.Model):
     def action_set_post_incidencia(self):
         """Toggle del estado de post-incidencia"""
         if self.post_incidencia_activa:
-            # Si ya está activa, desactivarla
+            # Si ya está activa, desactivarla y cerrar las post-incidencias
+            # abiertas para que no quede una abierta con los campos bloqueados
+            open_incidencias = self.post_incidencia_ids.filtered(
+                lambda i: i.state == "abierta"
+            )
+            if open_incidencias:
+                open_incidencias.action_close()
             self.write({"post_incidencia_activa": False})
             self.message_post(body="Post-incidencia desactivada")
             return True
