@@ -408,6 +408,23 @@ class SaleOrder(models.Model):
             if order.sub_cartera_id and order.sub_cartera_id.property_product_pricelist:
                 order.pricelist_id = order.sub_cartera_id.property_product_pricelist
 
+    @api.depends("name", "expedient_type")
+    def _compute_sale_type_id(self):
+        """Los pedidos POST son siempre de tipo Post Pagado.
+
+        Sin esto, al cambiar el cliente se volvería al tipo por defecto.
+        """
+        res = super()._compute_sale_type_id()
+        post_orders = self.filtered(
+            lambda order: order.expedient_type == "post_paid"
+            or (order.name or "").startswith("POST")
+        )
+        if post_orders:
+            sale_type = self._get_expedient_sale_order_type("post_paid")
+            if sale_type:
+                post_orders.type_id = sale_type
+        return res
+
     @api.model
     def _get_expedient_sale_order_type(self, expedient_type):
         """Resuelve el tipo de venta a usar para expedientes sin depender de IDs fijos."""
@@ -420,8 +437,20 @@ class SaleOrder(models.Model):
             return False
 
         candidate_names = {
-            "post_paid": ["post-pagado", "postpagado", "post paid", "postpago"],
-            "pre_paid": ["pre-pagado", "prepagado", "pre paid", "prepago"],
+            "post_paid": [
+                "post-pagado",
+                "post pagado",
+                "postpagado",
+                "post paid",
+                "postpago",
+            ],
+            "pre_paid": [
+                "pre-pagado",
+                "pre pagado",
+                "prepagado",
+                "pre paid",
+                "prepago",
+            ],
         }.get(expedient_type, [])
         company_domain = [("company_id", "in", [self.env.company.id, False])]
 
