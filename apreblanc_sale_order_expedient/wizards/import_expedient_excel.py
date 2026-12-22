@@ -487,7 +487,9 @@ class ImportExpedientExcel(models.TransientModel):
                                 existing_order[k], existing_order) != v
                         }
                         existing_order.with_context(
-                            tracking_disable=True).write(changed)
+                            tracking_disable=True,
+                            skip_expedient_dates_check=True,
+                        ).write(changed)
                         updated += 1
                         log_messages.append(f"Fila {row_index + 1}: Actualizado - {client_id}/{expedient_number}")
                     else:
@@ -507,6 +509,7 @@ class ImportExpedientExcel(models.TransientModel):
                         })
                         new_order = self.env['sale.order'].with_context(
                             tracking_disable=True,
+                            skip_expedient_dates_check=True,
                             mail_create_nolog=True,
                             mail_auto_subscribe_no_notify=True,
                         ).create(vals)
