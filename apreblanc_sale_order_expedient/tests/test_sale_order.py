@@ -60,13 +60,13 @@ class TestSaleOrder(ExpedientBaseCase):
             ("name", "ilike", candidate_name),
         ])
         for sale_type in matching_types:
-            sale_type.name = f"{sale_type.name} [test {sale_type.id}]"
+            sale_type.name = f"Tipo renombrado {sale_type.id}"
 
         while True:
             sale_type = sale_order_type_model.create({"name": candidate_name})
             if sale_type.id not in {2, 3}:
                 return sale_type
-            sale_type.name = f"{candidate_name} [skip {sale_type.id}]"
+            sale_type.name = f"Tipo descartado {sale_type.id}"
 
     def test_create_sets_pricelist_from_sub_cartera(self):
         pricelist = self.env["product.pricelist"].create(
