@@ -60,14 +60,14 @@ class SaleOrderExpedientReturnHistory(models.Model):
                     body=record._get_sale_order_chatter_message(),
                     subtype_xmlid='mail.mt_note'
                 )
-                # Verificar si el expediente está aprobado y el usuario no es administrador
-                if expedient.expedient_state == 'aprobada':
+                # Verificar si el expediente está cerrado y el usuario no es administrador
+                if expedient.expedient_state in ('aprobada', 'rechazada'):
                     # Verificar si el usuario actual es administrador
-                    is_admin = self.env.user.has_group('base.group_system') or self.env.user.has_group('base.group_erp_manager')
+                    is_admin = expedient._user_can_edit_closed_expedients()
                     if not is_admin:
                         # Registrar la devolución pero no cambiar el estado si no es administrador
                         expedient.message_post(
-                            body=_("Devolución registrada el %s. El estado del expediente no se ha modificado porque está aprobado y solo los administradores pueden cambiarlo.") % record.return_date,
+                            body=_("Devolución registrada el %s. El estado del expediente no se ha modificado porque está cerrado y solo los administradores pueden cambiarlo.") % record.return_date,
                             subtype_xmlid='mail.mt_note'
                         )
                         continue
