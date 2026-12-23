@@ -157,7 +157,7 @@
                         <field name="date_reception"
                             readonly="expedient_state in ['aprobada', 'rechazada'] and not is_expedient_admin"
                             string="Fecha de Recepción" widget="datetime" />
-                        <field name="expedient_date_start" readonly="1"
+                        <field name="expedient_date_start" readonly="not is_expedient_admin"
                             string="Fecha de Inicio" widget="datetime" />
                         <field name="pricelist_id"
                             groups="apreblanc_sale_order_expedient.group_expedient_admin"
