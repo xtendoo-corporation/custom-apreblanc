@@ -24,6 +24,14 @@ class TestClosedExpedientLock(ExpedientBaseCase):
             "exp_admin",
             groups="apreblanc_sale_order_expedient.group_expedient_admin",
         )
+        # Mismo perfil que un usuario de expedientes, más el nuevo permiso
+        cls.editor = new_test_user(
+            cls.env,
+            "exp_editor",
+            groups="sales_team.group_sale_salesman_all_leads,"
+            "apreblanc_sale_order_expedient.group_expedient_postpago,"
+            "apreblanc_sale_order_expedient.group_expedient_closed_editor",
+        )
 
     def _create_expedient(self):
         return self._create_sale_order(
@@ -55,7 +63,7 @@ class TestClosedExpedientLock(ExpedientBaseCase):
     def test_closed_expedient_locked(self):
         order = self._create_closed()
         now = fields.Datetime.now()
-        for user in (self.user, self.system_user):
+        for user in (self.user, self.system_user, self.expedient_admin):
             for vals in (
                 {"expedient_date_start": now - timedelta(days=5)},
                 {"expedient_date_end": now + timedelta(days=5)},
@@ -83,10 +91,10 @@ class TestClosedExpedientLock(ExpedientBaseCase):
                         getattr(order.with_user(self.user), method)()
             order.client_id = "DONE%s" % index
 
-    def test_expedient_admin_can_edit(self):
+    def test_editor_can_edit(self):
         order = self._create_closed()
         start = fields.Datetime.now() - timedelta(days=5)
-        order.with_user(self.expedient_admin).write(
+        order.with_user(self.editor).write(
             {
                 "expedient_date_start": start,
                 "expedient_date_end": start + timedelta(days=2),
@@ -99,7 +107,7 @@ class TestClosedExpedientLock(ExpedientBaseCase):
     def test_changes_are_tracked(self):
         order = self._create_closed()
         self.flush_tracking()
-        order.with_user(self.expedient_admin).write({"person_type": "juridica"})
+        order.with_user(self.editor).write({"person_type": "juridica"})
         self.flush_tracking()
         tracked = order.message_ids.tracking_value_ids.mapped("field_id.name")
         self.assertIn("person_type", tracked)
@@ -108,10 +116,10 @@ class TestClosedExpedientLock(ExpedientBaseCase):
         self.env.flush_all()
         self.cr.precommit.run()
 
-    def test_form_start_date_editable_only_for_admin(self):
+    def test_form_start_date_editable_only_for_editor(self):
         order = self._create_closed().with_context(show_as_expedient=True)
         start = fields.Datetime.now() - timedelta(days=3)
-        with Form(order.with_user(self.expedient_admin)) as form:
+        with Form(order.with_user(self.editor)) as form:
             form.expedient_date_start = start
             form.person_type = "juridica"
         self.assertEqual(order.expedient_date_start, start.replace(microsecond=0))
@@ -158,3 +166,58 @@ class TestClosedExpedientLock(ExpedientBaseCase):
         )
         invoice = order.with_user(invoicer)._create_invoices()
         self.assertTrue(invoice)
+
+    def test_editor_gets_no_economic_access(self):
+        def menus(user):
+            visible = self.env["ir.ui.menu"].with_user(user)._visible_menu_ids()
+            return {
+                xmlid
+                for xmlid in (
+                    "sale.menu_sale_order",
+                    "sale.menu_sale_quotations",
+                    "apreblanc_sale_order_expedient.menu_sale_order_expedient",
+                    "apreblanc_sale_order_expedient.menu_sale_order_expedient_admin",
+                    "apreblanc_sale_order_expedient.menu_sale_order_prepaid_admin",
+                )
+                if self.env.ref(xmlid).id in visible
+            }
+
+        self.assertEqual(
+            menus(self.editor),
+            {"apreblanc_sale_order_expedient.menu_sale_order_expedient"},
+        )
+
+    def test_state_locked_even_with_post_incidencia(self):
+        """Ni con post-incidencia activa se puede cambiar el estado."""
+        for index, action in enumerate(
+            ("action_expedient_aprobada", "action_expedient_rechazada")
+        ):
+            order = self._create_closed(action)
+            state = order.expedient_state
+            as_user = order.with_user(self.user)
+            as_user.write({"post_incidencia_activa": True})
+            for method in (
+                "action_expedient_pendiente_documentacion",
+                "action_expedient_cancelada",
+            ):
+                with self.subTest(state=state, method=method):
+                    with self.assertRaises(AccessError):
+                        getattr(as_user, method)()
+            for new_state in ("creada", "pendiente_documentacion", "cancelada"):
+                with self.subTest(state=state, new_state=new_state):
+                    with self.assertRaises(AccessError):
+                        as_user.write({"expedient_state": new_state})
+            as_user.write(
+                {
+                    "request": "<p>a</p>",
+                    "summary": "<p>b</p>",
+                    "authorization": "<p>c</p>",
+                }
+            )
+            self.assertEqual(order.expedient_state, state)
+            order.client_id = "PI%s" % index
+
+    def test_editor_can_change_state(self):
+        order = self._create_closed().with_user(self.editor)
+        order.action_expedient_pendiente_documentacion()
+        self.assertEqual(order.expedient_state, "pendiente_documentacion")
