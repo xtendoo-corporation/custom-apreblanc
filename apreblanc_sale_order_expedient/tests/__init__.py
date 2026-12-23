@@ -11,3 +11,4 @@ from . import test_sale_order_template
 from . import test_sale_order_template_line
 from . import test_sale_report
 
+from . import test_closed_expedient_lock
