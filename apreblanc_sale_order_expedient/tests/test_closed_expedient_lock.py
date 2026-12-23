@@ -1,0 +1,160 @@
+from datetime import timedelta
+
+from odoo import fields
+from odoo.exceptions import AccessError
+from odoo.tests import Form, new_test_user
+
+from .common import ExpedientBaseCase
+
+
+class TestClosedExpedientLock(ExpedientBaseCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.user = new_test_user(
+            cls.env, "exp_user", groups="sales_team.group_sale_manager"
+        )
+        cls.system_user = new_test_user(
+            cls.env,
+            "exp_system",
+            groups="base.group_system,sales_team.group_sale_manager",
+        )
+        cls.expedient_admin = new_test_user(
+            cls.env,
+            "exp_admin",
+            groups="apreblanc_sale_order_expedient.group_expedient_admin",
+        )
+
+    def _create_expedient(self):
+        return self._create_sale_order(
+            expedient_type="post_paid",
+            client_id="LOCK",
+            person_under_study_id=self.study_partner.id,
+            person_type="fisica",
+            expedient_difficulty="simple",
+            deadline="24",
+        )
+
+    def _create_closed(self, action="action_expedient_aprobada"):
+        order = self._create_expedient()
+        getattr(order.with_user(self.user), action)()
+        return order
+
+    def test_user_can_close_open_expedient(self):
+        self.assertEqual(self._create_closed().expedient_state, "aprobada")
+        order = self._create_expedient()
+        order.client_id = "LOCK2"
+        order.with_user(self.user).action_expedient_rechazada()
+        self.assertEqual(order.expedient_state, "rechazada")
+
+    def test_state_written_directly_fills_end_date(self):
+        order = self._create_expedient()
+        order.with_user(self.user).write({"expedient_state": "aprobada"})
+        self.assertTrue(order.expedient_date_end)
+
+    def test_closed_expedient_locked(self):
+        order = self._create_closed()
+        now = fields.Datetime.now()
+        for user in (self.user, self.system_user):
+            for vals in (
+                {"expedient_date_start": now - timedelta(days=5)},
+                {"expedient_date_end": now + timedelta(days=5)},
+                {"person_type": "juridica"},
+                {"deadline": "48"},
+                {"expedient_notes": "cambio"},
+                {"summary": "<p>cambio</p>"},
+                {"partner_id": self.study_partner.id},
+            ):
+                with self.subTest(user=user.login, vals=vals):
+                    with self.assertRaises(AccessError):
+                        order.with_user(user).write(vals)
+
+    def test_closed_expedient_cannot_be_reopened(self):
+        for index, action in enumerate(
+            ("action_expedient_aprobada", "action_expedient_rechazada")
+        ):
+            order = self._create_closed(action)
+            for method in (
+                "action_expedient_pendiente_documentacion",
+                "action_expedient_cancelada",
+            ):
+                with self.subTest(action=action, method=method):
+                    with self.assertRaises(AccessError):
+                        getattr(order.with_user(self.user), method)()
+            order.client_id = "DONE%s" % index
+
+    def test_expedient_admin_can_edit(self):
+        order = self._create_closed()
+        start = fields.Datetime.now() - timedelta(days=5)
+        order.with_user(self.expedient_admin).write(
+            {
+                "expedient_date_start": start,
+                "expedient_date_end": start + timedelta(days=2),
+                "person_type": "juridica",
+            }
+        )
+        self.assertEqual(order.expedient_resolution_time, "2 días")
+        self.assertEqual(order.person_type, "juridica")
+
+    def test_changes_are_tracked(self):
+        order = self._create_closed()
+        self.flush_tracking()
+        order.with_user(self.expedient_admin).write({"person_type": "juridica"})
+        self.flush_tracking()
+        tracked = order.message_ids.tracking_value_ids.mapped("field_id.name")
+        self.assertIn("person_type", tracked)
+
+    def flush_tracking(self):
+        self.env.flush_all()
+        self.cr.precommit.run()
+
+    def test_form_start_date_editable_only_for_admin(self):
+        order = self._create_closed().with_context(show_as_expedient=True)
+        start = fields.Datetime.now() - timedelta(days=3)
+        with Form(order.with_user(self.expedient_admin)) as form:
+            form.expedient_date_start = start
+            form.person_type = "juridica"
+        self.assertEqual(order.expedient_date_start, start.replace(microsecond=0))
+        with self.assertRaises(AssertionError):
+            with Form(order.with_user(self.user)) as form:
+                form.expedient_date_start = start
+
+    def test_unrelated_and_unchanged_values_allowed(self):
+        order = self._create_closed().with_user(self.user)
+        order.write({"client_order_ref": "REF", "person_type": "fisica"})
+        self.assertEqual(order.client_order_ref, "REF")
+
+    def test_post_incidencia_exception(self):
+        order = self._create_closed().with_user(self.user)
+        order.write({"post_incidencia_activa": True})
+        order.write({"summary": "<p>Revisado</p>"})
+        self.assertIn("Revisado", order.summary)
+        with self.assertRaises(AccessError):
+            order.write({"person_type": "juridica"})
+
+    def test_return_does_not_reopen_for_normal_user(self):
+        for index, action in enumerate(
+            ("action_expedient_aprobada", "action_expedient_rechazada")
+        ):
+            order = self._create_closed(action)
+            state = order.expedient_state
+            order.with_user(self.user).write(
+                {
+                    "expedient_return_history_ids": [
+                        (0, 0, {"return_reason_id": self.return_reason.id})
+                    ]
+                }
+            )
+            self.assertEqual(order.expedient_state, state)
+            order.client_id = "RET%s" % index
+
+    def test_closed_expedient_can_be_invoiced(self):
+        order = self._create_closed()
+        order.order_line.qty_delivered = 1
+        invoicer = new_test_user(
+            self.env,
+            "exp_invoicer",
+            groups="sales_team.group_sale_manager,account.group_account_invoice",
+        )
+        invoice = order.with_user(invoicer)._create_invoices()
+        self.assertTrue(invoice)
