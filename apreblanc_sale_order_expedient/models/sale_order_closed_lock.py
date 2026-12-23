@@ -4,7 +4,7 @@ from odoo import _, api, exceptions, fields, models
 EXPEDIENT_CLOSED_STATES = ("aprobada", "rechazada")
 
 # Datos del expediente que, una vez cerrado, solo puede modificar el grupo
-# "Expedient Administrators".
+# "Modificar expedientes cerrados".
 EXPEDIENT_LOCKED_FIELDS = (
     "account_numbers",
     "authorization",
@@ -58,12 +58,13 @@ class SaleOrder(models.Model):
 
     @api.model
     def _user_can_edit_closed_expedients(self):
-        """Solo el grupo de administradores de expedientes (y el propio sistema).
+        """Solo el grupo "Modificar expedientes cerrados" (y el propio sistema).
 
-        Ser administrador de Odoo (base.group_system) no da este privilegio.
+        Ni los administradores de Odoo ni los de expedientes tienen este
+        privilegio por serlo. El grupo tampoco da acceso a datos económicos.
         """
         return self.env.su or self.env.user.has_group(
-            "apreblanc_sale_order_expedient.group_expedient_admin"
+            "apreblanc_sale_order_expedient.group_expedient_closed_editor"
         )
 
     @api.depends_context("uid")
@@ -116,8 +117,8 @@ class SaleOrder(models.Model):
                 labels = self.fields_get(changed, ["string"])
                 raise exceptions.AccessError(
                     _(
-                        "El expediente %s está cerrado y solo un administrador de "
-                        "expedientes puede modificarlo.\n\nCampos: %s"
+                        "El expediente %s está cerrado y solo puede modificarlo "
+                        "un usuario autorizado.\n\nCampos: %s"
                     )
                     % (
                         order.name,
