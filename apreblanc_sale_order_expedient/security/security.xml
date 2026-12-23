@@ -8,6 +8,15 @@
             <field name="implied_ids" eval="[(4, ref('sales_team.group_sale_manager'))]"/>
         </record>
 
+        <!-- Permiso para modificar expedientes cerrados. Va aparte de los
+             administradores de expedientes a propósito: no da acceso a los
+             menús de pedidos ni a los datos económicos -->
+        <record id="group_expedient_closed_editor" model="res.groups">
+            <field name="name">Modificar expedientes cerrados</field>
+            <field name="category_id" ref="base.module_category_sales_sales"/>
+            <field name="users" eval="[(4, ref('base.user_admin'))]"/>
+        </record>
+
         <!-- Grupo para expedientes prepago -->
         <record id="group_expedient_prepago" model="res.groups">
             <field name="name">Expedientes Prepago</field>
