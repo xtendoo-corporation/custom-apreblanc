@@ -67,7 +67,7 @@ class SaleOrderExpedientReturnHistory(models.Model):
                     if not is_admin:
                         # Registrar la devolución pero no cambiar el estado si no es administrador
                         expedient.message_post(
-                            body=_("Devolución registrada el %s. El estado del expediente no se ha modificado porque está cerrado y solo los administradores pueden cambiarlo.") % record.return_date,
+                            body=_("Devolución registrada el %s. El estado del expediente no se ha modificado porque está cerrado y solo un usuario autorizado puede cambiarlo.") % record.return_date,
                             subtype_xmlid='mail.mt_note'
                         )
                         continue
