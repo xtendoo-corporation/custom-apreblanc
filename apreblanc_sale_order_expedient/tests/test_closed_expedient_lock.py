@@ -140,21 +140,46 @@ class TestClosedExpedientLock(ExpedientBaseCase):
         with self.assertRaises(AccessError):
             order.write({"person_type": "juridica"})
 
-    def test_return_does_not_reopen_for_normal_user(self):
+    def _return_command(self):
+        return {
+            "expedient_return_history_ids": [
+                (0, 0, {"return_reason_id": self.return_reason.id})
+            ]
+        }
+
+    def test_returns_locked_when_closed(self):
         for index, action in enumerate(
             ("action_expedient_aprobada", "action_expedient_rechazada")
         ):
-            order = self._create_closed(action)
+            order = self._create_expedient()
+            # Antes de cerrar, el equipo registra devoluciones con normalidad
+            order.with_user(self.user).write(self._return_command())
+            self.assertEqual(order.expedient_state, "pendiente_documentacion")
+            getattr(order.with_user(self.user), action)()
             state = order.expedient_state
-            order.with_user(self.user).write(
-                {
-                    "expedient_return_history_ids": [
-                        (0, 0, {"return_reason_id": self.return_reason.id})
-                    ]
-                }
-            )
+            for post_incidencia in (False, True):
+                order.post_incidencia_activa = post_incidencia
+                as_user = order.with_user(self.user)
+                history = as_user.expedient_return_history_ids
+                with self.subTest(state=state, post_incidencia=post_incidencia):
+                    with self.assertRaises(AccessError):
+                        as_user.write(self._return_command())
+                    with self.assertRaises(AccessError):
+                        as_user.return_reason_id = self.return_reason
+                        as_user.action_register_return()
+                    with self.assertRaises(AccessError):
+                        history.write({"notes": "cambio"})
+                    with self.assertRaises(AccessError):
+                        history.unlink()
+            self.assertEqual(len(order.expedient_return_history_ids), 1)
             self.assertEqual(order.expedient_state, state)
             order.client_id = "RET%s" % index
+
+    def test_editor_can_register_return_when_closed(self):
+        order = self._create_closed()
+        order.with_user(self.editor).write(self._return_command())
+        self.assertEqual(len(order.expedient_return_history_ids), 1)
+        self.assertEqual(order.expedient_state, "pendiente_documentacion")
 
     def test_closed_expedient_can_be_invoiced(self):
         order = self._create_closed()
