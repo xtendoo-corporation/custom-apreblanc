@@ -80,6 +80,13 @@ class SaleOrder(models.Model):
         # no una edición del usuario
         return super(SaleOrder, self.sudo())._check_expedient_date_end()
 
+    def _is_closed_expedient(self):
+        self.ensure_one()
+        return (
+            self.expedient_type not in (False, "none")
+            and self.expedient_state in EXPEDIENT_CLOSED_STATES
+        )
+
     def _expedient_value_changes(self, field_name, value):
         """Indica si escribir `value` cambia realmente el valor actual."""
         self.ensure_one()
@@ -99,10 +106,7 @@ class SaleOrder(models.Model):
         if not locked_fields or self._user_can_edit_closed_expedients():
             return
         for order in self:
-            if (
-                order.expedient_type in (False, "none")
-                or order.expedient_state not in EXPEDIENT_CLOSED_STATES
-            ):
+            if not order._is_closed_expedient():
                 continue
             changed = [
                 name
