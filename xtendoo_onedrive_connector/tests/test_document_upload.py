@@ -80,6 +80,33 @@ class TestDocumentUpload(TransactionCase):
         self.assertTrue(doc.file_url)
         self.assertIn('conflictBehavior=rename', graph.puts[0])
 
+    def test_upload_same_name_in_expedient_keeps_both(self):
+        """Repetir un nombre en el mismo expediente no reemplaza ni rompe la transacción."""
+        if 'sale.order' not in self.env:
+            self.skipTest('sale no instalado')
+        partner = self.env['res.partner'].create({'name': 'Cliente test'})
+        sale = self.env['sale.order'].create({'partner_id': partner.id})
+        graph, items = _FakeGraph(), {}
+
+        def put(url, data=None, **kw):
+            # Como Graph: sin "rename", la misma ruta reemplaza y conserva el ID.
+            path = url.split('?')[0]
+            if 'conflictBehavior=rename' in url:
+                path += '#%d' % len(items)
+            item_id = items.setdefault(path, 'ITEM-%d' % (len(items) + 1))
+            return _Resp(201, {'id': item_id, 'name': 'prueba.pdf', 'size': len(data)})
+
+        graph.put = put
+        p1, p2, p3, p4 = self._patched(graph)
+        context_sale = patch.object(type(self.env['onedrive.document']), '_get_context_sale_order',
+                                    lambda doc: sale)
+        with p1, p2, p3, p4, context_sale:
+            first = self._doc(file_data=base64.b64encode(b'uno'))
+            second = self._doc(file_data=base64.b64encode(b'dos'))
+            self.env.flush_all()
+        self.assertEqual(first.onedrive_id, 'ITEM-1')
+        self.assertEqual(second.onedrive_id, 'ITEM-2')
+
     def test_retry_dry_run_and_real(self):
         graph = _FakeGraph()
         raw = base64.b64encode(b'contenido')

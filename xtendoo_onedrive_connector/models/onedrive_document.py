@@ -231,8 +231,7 @@ class OneDriveDocument(models.Model):
                     }
 
             # Paso 3: Subir el archivo a la carpeta de la venta
-            file_data = self._upload_file_to_folder(
-                sale_folder_id, headers, keep_both=(not sale_order))
+            file_data = self._upload_file_to_folder(sale_folder_id, headers)
             if not file_data:
                 return {
                     'type': 'ir.actions.client',
@@ -480,7 +479,7 @@ class OneDriveDocument(models.Model):
 
         return safe_name
 
-    def _upload_file_to_folder(self, folder_id, headers, keep_both=False):
+    def _upload_file_to_folder(self, folder_id, headers):
         """Subir archivo a una carpeta específica de OneDrive"""
         try:
             import base64
@@ -490,9 +489,9 @@ class OneDriveDocument(models.Model):
 
             # URL para subir archivo
             upload_url = f"{self.env['onedrive.settings']._graph_drive_base()}/items/{folder_id}:/{self.upload_filename}:/content"
-            if keep_both:
-                # Carpeta compartida sin expediente: si el nombre existe, renombrar en vez de reemplazar.
-                upload_url += '?@microsoft.graph.conflictBehavior=rename'
+            # Si el nombre ya existe, renombrar en vez de reemplazar: al reemplazar, Graph devuelve el
+            # mismo ID y choca con onedrive_id_unique, además de sobrescribir el archivo anterior.
+            upload_url += '?@microsoft.graph.conflictBehavior=rename'
 
             # Headers para subir archivo binario
             upload_headers = {
